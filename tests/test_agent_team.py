@@ -21,6 +21,30 @@ LOADER.exec_module(TEAM)
 
 
 class AdapterTests(unittest.TestCase):
+    def test_direction_routes_window_assignment_and_cross_direction_requests(self):
+        identity = {'direction': str(uuid.uuid4()), 'session': '$1', 'pane': '%2',
+                    'role': 'direction-owner', 'owner': '%2'}
+        with tempfile.TemporaryDirectory() as root:
+            brief = Path(root) / 'brief'
+            brief.write_text('Deliver the interface', encoding='utf-8')
+            with patch.object(TEAM, 'direction_identity', return_value=identity), \
+                    patch.object(TEAM, 'workbench_direction', return_value={'queued': True}) as bridge, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                TEAM.direction_command(['spawn-window', 'Interface', '--file', str(brief)])
+                bridge.assert_called_once_with('spawn', '--owner', '--name', 'Interface', '--message',
+                                               'Deliver the interface')
+                bridge.reset_mock()
+                TEAM.direction_command(['assign', '--pane', '%3', '--file', str(brief)])
+                bridge.assert_called_once_with('assign', '--pane', '%3', '--message', 'Deliver the interface')
+                bridge.reset_mock()
+                identity['role'] = 'subdirection-owner'
+                for args in (['spawn-window', 'Another owner'], ['assign', '--pane', '%3', '--file', str(brief)]):
+                    with self.assertRaisesRegex(RuntimeError, 'main direction owner'):
+                        TEAM.direction_command(args)
+                bridge.assert_not_called()
+                TEAM.direction_command(['report', '--file', str(brief)])
+                bridge.assert_called_once_with('report', '--message', 'Deliver the interface')
+
     def test_restored_panes_rebuild_team_policy_without_replaying_prompts(self):
         self.assertEqual(TEAM.resume_options(['--sandbox', 'read-only', 'old prompt', '--', 'more']),
                          ['--sandbox', 'read-only'])
@@ -938,6 +962,72 @@ class PaneTests(unittest.TestCase):
         return json.loads(self.control('report', '--file', self.file(name + '-result', text),
                                        '--status', status, '--assignment', assignment['assignment_id'],
                                        '--attempt', assignment['attempt_id'], role=name))
+
+    def test_direction_owners_run_isolated_pane_teams_and_receive_results(self):
+        def run_tmux(*args):
+            return subprocess.check_output([self.real_tmux, '-L', self.socket, *args],
+                                           env=self.env, text=True).strip()
+
+        def pane_command(owner, *args):
+            with patch.dict(os.environ, self.env, clear=True), \
+                    patch.object(TEAM, 'settings', return_value={'limit': 3, 'yolo': True}), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                TEAM.direction_pane_control(owner, list(args))
+            return json.loads(out.getvalue())
+
+        owner_a = self.env['TMUX_PANE']
+        owner_b = run_tmux('new-window', '-d', '-P', '-F', '#{pane_id}', '-n', 'owner-b')
+        session = run_tmux('display-message', '-p', '-t', owner_a, '#{session_id}')
+        direction = str(uuid.uuid4())
+        run_tmux('set-option', '-t', session, '@workbench_direction', direction)
+        a = {'direction': direction, 'session': session, 'pane': owner_a, 'role': 'direction-owner', 'owner': owner_a}
+        b = {**a, 'pane': owner_b, 'owner': owner_b, 'role': 'subdirection-owner'}
+        fake = self.bin / 'codex'
+        fake.write_text('#!/bin/sh\nprintf "pane-worker-ready\\n"\nwhile IFS= read -r line; do :; done\n')
+        fake.chmod(0o755)
+        pane_format = '#{window_id}\t#{@agent_team}\t#{@workbench_direction_parent}'
+        test_file = self.file('direction-brief', 'Inspect one part of the delivery')
+
+        first = pane_command(a, 'spawn', 'first', '--file', test_file)
+        second = pane_command(a, 'spawn', 'second', '--file', test_file)
+        third = pane_command(b, 'spawn', 'third', '--file', test_file)
+        first_layout = run_tmux('display-message', '-p', '-t', first['pane'], pane_format).split('\t')
+        second_layout = run_tmux('display-message', '-p', '-t', second['pane'], pane_format).split('\t')
+        third_layout = run_tmux('display-message', '-p', '-t', third['pane'], pane_format).split('\t')
+        self.assertEqual(first_layout, second_layout)
+        self.assertEqual(first_layout[2], owner_a)
+        self.assertEqual(third_layout[2], owner_b)
+        for owner, worker in ((owner_a, first_layout), (owner_b, third_layout)):
+            self.assertNotEqual(run_tmux('display-message', '-p', '-t', owner, '#{window_id}'), worker[0])
+        self.assertNotEqual(first_layout[0], third_layout[0])
+        self.assertEqual(set(pane_command(a, 'status')), {'lead', 'first', 'second'})
+        self.assertEqual(set(pane_command(b, 'status')), {'lead', 'third'})
+        self.wait_for(lambda: 'pane-worker-ready' in run_tmux('capture-pane', '-p', '-t', first['pane']))
+        with self.assertRaisesRegex(RuntimeError, 'Unknown recipient'):
+            pane_command(b, 'send', 'first', '--file', test_file)
+
+        scope = self.root / 'state/agent-team' / first_layout[1]
+        env = {**self.env, 'AGENT_TEAM_DIR': str(scope), 'AGENT_TEAM_ROLE': 'first'}
+        worker_identity = {**a, 'pane': first['pane'], 'role': 'subagent'}
+        with patch.dict(os.environ, env, clear=True), patch.object(TEAM, 'direction_identity', return_value=b):
+            with self.assertRaisesRegex(RuntimeError, 'not the named pane subagent'):
+                TEAM.control(['status'])
+        with patch.dict(os.environ, env, clear=True), \
+                patch.object(TEAM, 'direction_identity', return_value=worker_identity), \
+                contextlib.redirect_stdout(io.StringIO()):
+            TEAM.control(['report', '--file', test_file, '--assignment', first['assignment_id'],
+                          '--attempt', first['attempt_id']])
+        self.assertEqual(pane_command(a, 'receive')[0]['from'], 'first')
+        self.assertEqual(pane_command(b, 'receive'), [])
+
+        self.assertEqual(pane_command(a, 'stop', 'first')['status'], 'stopped')
+        self.assertEqual(pane_command(a, 'stop', 'second')['status'], 'stopped')
+        self.assertFalse(pane_command(a, 'status')['second']['alive'])
+        restarted = pane_command(a, 'spawn', 'next', '--file', test_file, '--no-yolo')
+        new_layout = run_tmux('display-message', '-p', '-t', restarted['pane'], pane_format).split('\t')
+        self.assertNotEqual(new_layout[0], first_layout[0])
+        self.assertEqual(new_layout[1:], first_layout[1:])
+        self.assertFalse(TEAM.read(scope / 'state.json')['members']['next']['yolo'])
 
     def test_missing_historical_panes_are_not_owned_or_counted(self):
         state = self.state()

@@ -30,6 +30,40 @@ The installer links the commands into `~/.local/bin`; ensure it is on `PATH`.
 The installer refuses to overwrite unrelated files. Keep the checkout in place.
 It does not change authentication, global CLI configuration, or global permission defaults.
 
+## Workbench directions
+
+The optional `agent-team direction` commands use a Workbench version with
+direction role support. Create a direction with one owner:
+
+```sh
+agent-team direction create --name "Workbench"
+agent-team direction status --session Workbench
+```
+
+The direction owner can start an independent window for a subdirection owner
+and give it an initial assignment. Either kind of owner can delegate a bounded
+assignment to a pane subagent.
+
+```sh
+agent-team direction spawn-window "Mobile experience" --file mobile-brief.md
+agent-team direction pane spawn verify --file verification-brief.md
+agent-team direction pane status
+agent-team direction pane receive
+```
+
+Pane subagents share a separate team window scoped to their owner. Their
+assignment, report, and acknowledgment commands use the same pane-team
+protocol as `agent-team --tmux`. Owners can read reports and reuse or stop
+workers with `agent-team direction pane`. Workbench lists the actual agent panes
+so the user can open them directly.
+
+The main direction owner sends work to a window subagent with
+`agent-team direction assign --pane PANE --file BRIEF`. Subdirection owners
+send results and requests for help with another subdirection to the main owner
+using `agent-team direction report --file RESULT`. A subdirection owner can
+manage its own pane subagents. Communication between subdirection owners goes
+through the main direction owner.
+
 ## Claude and OpenCode
 
 These tools use a simple Single / Team launch flow and their default models.

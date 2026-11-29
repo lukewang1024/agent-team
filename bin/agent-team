@@ -1766,12 +1766,15 @@ def codex_settings(recommendation_id=None, team=False, cache=None):
         override = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "agent-team/config.json"
         if override.exists():
             personal = read(override).get("codex", {}).get("team", {})
-            if "limit" in personal:
-                value["limit"] = personal["limit"]
+            for key in ("limit", "yolo"):
+                if key in personal:
+                    value[key] = personal[key]
     value.setdefault("limit", 4)
     if type(value["limit"]) is not int or not 1 <= value["limit"] <= 8:
         fail("Team limit must be an integer from 1 to 8")
     value.setdefault("yolo", team)
+    if not isinstance(value["yolo"], bool):
+        fail("yolo must be a boolean")
     return value
 
 
@@ -2315,8 +2318,9 @@ def tmux_argv(*args):
     return ["tmux", *args]
 
 
-def tmux(*args, data=None, check=True):
-    result = subprocess.run(tmux_argv(*args), input=data, text=True, capture_output=True)
+def tmux(*args, data=None, check=True, socket=None):
+    argv = ["tmux", "-S", socket, *args] if socket else tmux_argv(*args)
+    result = subprocess.run(argv, input=data, text=True, capture_output=True)
     if check and result.returncode:
         fail(result.stderr.strip() or "tmux command failed")
     return result.stdout.strip()
@@ -2330,13 +2334,16 @@ def state_dir():
 
 
 @contextlib.contextmanager
-def locked(directory):
+def locked(directory, initialize=None):
     import fcntl
     with (directory / "lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        state = read(directory / "state.json")
+        path = directory / "state.json"
+        if initialize is not None and not path.exists():
+            write(path, initialize())
+        state = read(path)
         yield state
-        write(directory / "state.json", state)
+        write(path, state)
 
 
 def owned(state, pane):
@@ -2344,11 +2351,27 @@ def owned(state, pane):
     # historical member appear alive (and can target the wrong pane).
     if not isinstance(pane, str) or not re.fullmatch(r"%[0-9]+", pane):
         return False
+    if owner := state.get("direction_owner"):
+        result = tmux("display-message", "-p", "-t", pane,
+                      "#{window_id}\t#{@agent_team}\t#{@workbench_direction_parent}\t#{pane_dead}", check=False)
+        return result == f'{state["window"]}\t{state["id"]}\t{owner["pane"]}\t0'
     return tmux("show-options", "-p", "-v", "-t", pane, "@agent_team", check=False) == state["id"]
+
+
+def team_owner_alive(state):
+    owner = state.get("direction_owner")
+    if not owner:
+        return owned(state, state["members"]["lead"]["pane"])
+    result = tmux("display-message", "-p", "-t", owner["pane"],
+                  "#{session_id}\t#{@workbench_direction}\t#{pane_dead}", check=False)
+    return result == f'{owner["session"]}\t{owner["direction"]}\t0'
 
 
 def layout(state):
     window = state["window"]
+    if state.get("direction_owner") and not any(
+            owned(state, entry["pane"]) for name, entry in state["members"].items() if name != "lead"):
+        return
     sidebar = tmux("list-panes", "-t", window, "-f", "#{==:#{@pane_role},sidebar}",
                    "-F", "#{pane_id}").splitlines()
     if not sidebar:
@@ -2381,6 +2404,179 @@ def runner(directory, name):
     return shlex.join([sys.executable, str(Path(__file__).resolve()), "run-pane", str(directory), name])
 
 
+def tmux_launch_environment(cfg):
+    env = environment(cfg)
+    args = []
+    for key in ("PATH", "CODEX_HOME", "TRAE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+                "XDG_CACHE_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
+        if key in env:
+            args.extend(("-e", key + "=" + env[key]))
+    return args
+
+
+def spawn_team_pane(state, directory, name, active):
+    command = runner(directory, name)
+    owner = state.get("direction_owner")
+    if owner is None:
+        pane = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t",
+                    state["members"]["lead"]["pane"], "-c", state["cwd"], command)
+        return state["window"], pane
+    environment = tmux_launch_environment(state["config"])
+    if active:
+        pane = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", active[0]["pane"],
+                    "-c", state["cwd"], *environment, command)
+        return state["window"], pane
+    window, pane = tmux("new-window", "-d", "-P", "-F", "#{window_id} #{pane_id}",
+                        "-t", owner["session"] + ":", "-n", "Pane Team " + owner["pane"],
+                        "-c", state["cwd"], *environment, command).split()
+    return window, pane
+
+
+def workbench_direction(*argv):
+    try:
+        result = subprocess.run(["tmux-agent-workbench", "direction", *argv],
+                                text=True, capture_output=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        fail("Workbench did not complete the direction command in time")
+    if result.returncode:
+        fail(result.stderr.strip() or "Workbench direction command failed")
+    try:
+        value = json.loads(result.stdout)
+    except ValueError:
+        fail("Workbench returned an invalid direction receipt")
+    if not isinstance(value, dict):
+        fail("Workbench returned an invalid direction receipt")
+    return value
+
+
+def direction_identity():
+    identity = workbench_direction("identity")
+    direction = identity.get("direction")
+    if not isinstance(direction, str) or not re.fullmatch(
+            r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", direction):
+        fail("Workbench did not identify the direction")
+    for key, pattern in (("session", r"\$[0-9]+"), ("pane", r"%[0-9]+")):
+        if not isinstance(identity.get(key), str) or not re.fullmatch(pattern, identity[key]):
+            fail("Workbench did not identify the calling tmux pane")
+    return identity
+
+
+def require_direction_owner(identity):
+    if identity.get("role") not in ("direction-owner", "subdirection-owner"):
+        fail("Only a direction owner or subdirection owner may manage pane subagents")
+
+
+def check_direction_actor(state, role, identity):
+    owner = state["direction_owner"]
+    if (identity["direction"], identity["session"]) != (owner["direction"], owner["session"]):
+        fail("The calling agent belongs to another Workbench direction")
+    if role == "lead":
+        require_direction_owner(identity)
+        if identity["pane"] != owner["pane"] or identity.get("role") != owner["role"]:
+            fail("Only this subteam's owner may manage its pane subagents")
+        return
+    pane = state["members"].get(role, {}).get("pane")
+    if (identity.get("role") != "subagent" or identity["pane"] != pane
+            or identity.get("owner") != owner["pane"] or not owned(state, pane)):
+        fail("The calling agent is not the named pane subagent in this subteam")
+
+
+@contextlib.contextmanager
+def direction_team_environment(directory):
+    previous = {k: os.environ.get(k) for k in ("AGENT_TEAM_DIR", "AGENT_TEAM_ROLE")}
+    os.environ.update(AGENT_TEAM_DIR=str(directory), AGENT_TEAM_ROLE="lead")
+    try:
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
+def direction_pane_control(identity, argv):
+    require_direction_owner(identity)
+    pane = identity["pane"]
+    row = tmux("display-message", "-p", "-t", pane,
+               "#{socket_path}\t#{pid}\t#{session_id}\t#{pane_current_path}", socket=identity.get("socket"))
+    socket, pid, session, cwd = row.split("\t", 3)
+    if session != identity["session"] or not pid.isdigit() or not os.path.isabs(socket) or not Path(cwd).is_dir():
+        fail("Workbench direction pane changed")
+    owner = {key: identity[key] for key in ("direction", "session", "pane", "role")}
+    ident = hashlib.sha256(f'{socket}\0{pid}\0{owner["direction"]}\0{pane}'.encode()).hexdigest()[:12]
+    scope = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-team" / ident
+    scope.mkdir(parents=True, mode=0o700, exist_ok=True)
+
+    def initial_state():
+        cfg = settings("codex", False)
+        return {"id": ident, "tool": "codex", "protocol_version": 2, "config": cfg, "budget": False,
+                "cwd": cwd, "extra": [], "socket": socket, "window": "", "direction_owner": owner,
+                "members": {"lead": {"pane": pane, "status": "running", "cursor": 0}},
+                "messages": [], "next_message": 1}
+
+    with locked(scope, initial_state) as state:
+        if state.get("direction_owner") != owner or state.get("socket") != socket:
+            fail("Workbench pane subteam does not match the verified owner")
+        (scope / "ready").touch()
+    with direction_team_environment(scope):
+        return control(argv, direction_actor=identity)
+
+
+def direction_command(argv):
+    parser = argparse.ArgumentParser(prog="agent-team direction")
+    subs = parser.add_subparsers(dest="action", required=True)
+    create = subs.add_parser("create", help="Create a Workbench direction")
+    create.add_argument("--name", required=True)
+    status = subs.add_parser("status", help="List Workbench direction members")
+    status.add_argument("--session")
+    spawn = subs.add_parser("spawn-window", help="Start an independent subdirection owner")
+    spawn.add_argument("name")
+    spawn.add_argument("--file", type=Path, help="Optional UTF-8 initial assignment")
+    assign = subs.add_parser("assign", help="Send an assignment from the direction owner to a window subagent")
+    assign.add_argument("--pane", required=True)
+    assign.add_argument("--file", type=Path, required=True)
+    report = subs.add_parser("report", help="Send a result or coordination request to the direction owner")
+    report.add_argument("--file", type=Path, required=True)
+    pane = subs.add_parser("pane", help="Manage your pane workers with spawn, assign, send, receive, ack, status or stop",
+                           add_help=False)
+    pane.add_argument("arguments", nargs=argparse.REMAINDER)
+    if argv and argv[0] == "pane":
+        if len(argv) == 1:
+            return control(["--help"])
+        if "--help" in argv[1:] or "-h" in argv[1:]:
+            return control(argv[1:])
+    args = parser.parse_args(argv)
+    if args.action == "create":
+        result = workbench_direction("create", "--name", args.name)
+    elif args.action == "status":
+        session = args.session
+        if not session:
+            try:
+                session = direction_identity()["session"]
+            except RuntimeError:
+                # People can inspect the direction from its ordinary tmux shell.
+                if not os.environ.get("TMUX_PANE"):
+                    raise
+        options = ("--session", session) if session else ()
+        result = workbench_direction("status", *options)
+    else:
+        identity = direction_identity()
+        if args.action == "pane":
+            return direction_pane_control(identity, args.arguments)
+        if args.action in ("spawn-window", "assign") and identity.get("role") != "direction-owner":
+            fail("Only the main direction owner may start or assign work to window subagents")
+        if args.action == "spawn-window":
+            options = ("--message", args.file.read_text(encoding="utf-8")) if args.file else ()
+            result = workbench_direction("spawn", "--owner", "--name", args.name, *options)
+        elif args.action == "assign":
+            result = workbench_direction("assign", "--pane", args.pane, "--message", args.file.read_text(encoding="utf-8"))
+        else:
+            result = workbench_direction("report", "--message", args.file.read_text(encoding="utf-8"))
+    print(json.dumps(result, ensure_ascii=False))
+
+
 def working_directory(tool, argv):
     """Normalize Codex/TraeX cwd flags once so lead and workers share one cwd."""
     cwd = Path.cwd()
@@ -2406,6 +2602,10 @@ def working_directory(tool, argv):
 
 def probe(state, role):
     """Read-only socket/ownership check in the calling agent's execution context."""
+    if role == "lead" and state.get("direction_owner"):
+        if not team_owner_alive(state):
+            fail("The Workbench direction owner is unavailable on this tmux server")
+        return {"ok": True, "role": role, "cwd": state["cwd"]}
     if role not in state["members"]:
         fail("Unknown team member")
     pane = state["members"][role].get("pane")
@@ -2495,11 +2695,7 @@ def launch(tool, argv, resolved=None):
              "cwd": cwd, "extra": forwarded, "members": {}, "messages": [], "next_message": 1}
     write(directory / "state.json", state)
     shell_command = runner(directory, "lead")
-    launch_environment = environment(cfg)
-    tmux_environment = []
-    for key in ("PATH", "CODEX_HOME", "TRAE_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
-        if key in launch_environment:
-            tmux_environment += ["-e", key + "=" + launch_environment[key]]
+    tmux_environment = tmux_launch_environment(cfg)
     try:
         if os.environ.get("TMUX"):
             target = os.environ.get("TMUX_PANE")
@@ -2659,6 +2855,8 @@ def run_pane(directory, name, resume=None):
         cfg = dict(cfg)
         cfg["worker_model"] = member.get("model", cfg.get("worker_model"))
         cfg["worker_effort"] = member.get("effort", cfg.get("worker_effort"))
+        if "yolo" in member:
+            cfg["yolo"] = member["yolo"]
     extra = () if worker else state["extra"]
     if resume:
         if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._:/+=-]{0,255}", resume):
@@ -2721,6 +2919,17 @@ def pane_presence(state, pane):
     """Distinguish a missing pane from an unavailable control channel."""
     if not isinstance(pane, str) or not re.fullmatch(r"%[0-9]+", pane):
         return "absent"
+    if owner := state.get("direction_owner"):
+        result = subprocess.run(tmux_argv("list-panes", "-a", "-F",
+                                          "#{pane_id}\t#{window_id}\t#{@agent_team}\t#{@workbench_direction_parent}"),
+                                text=True, capture_output=True)
+        if result.returncode:
+            return "unknown"
+        expected = f'{pane}\t{state["window"]}\t{state["id"]}\t{owner["pane"]}'
+        for row in result.stdout.splitlines():
+            if row.startswith(pane + "\t"):
+                return "owned" if row == expected else "unowned"
+        return "absent"
     result = subprocess.run(tmux_argv("list-panes", "-t", state["window"], "-F", "#{pane_id}"),
                             text=True, capture_output=True)
     if result.returncode:
@@ -2734,7 +2943,7 @@ def pane_presence(state, pane):
     return "owned" if result.stdout.strip() == state["id"] else "unowned"
 
 
-def control(argv):
+def control(argv, direction_actor=None):
     parser = argparse.ArgumentParser(description="Interactive pane team control; requires AGENT_TEAM_DIR")
     subs = parser.add_subparsers(dest="action", required=True)
     spawn = subs.add_parser("spawn")
@@ -2742,6 +2951,7 @@ def control(argv):
     spawn.add_argument("--file", required=True, help="UTF-8 task brief")
     spawn.add_argument("--model", help="Per-worker model; combined level must not exceed the lead")
     spawn.add_argument("--effort", help="Per-worker reasoning effort")
+    spawn.add_argument("--no-yolo", action="store_true", help="Inherit the worker CLI's permission settings")
     assign = subs.add_parser("assign", help="Assign follow-up work to a settled worker")
     assign.add_argument("name")
     assign.add_argument("--file", required=True)
@@ -2771,11 +2981,14 @@ def control(argv):
     args = parser.parse_args(argv)
     directory = state_dir()
     role = os.environ.get("AGENT_TEAM_ROLE", "lead")
+    state = read(directory / "state.json")
+    if state.get("direction_owner"):
+        check_direction_actor(state, role, direction_actor or direction_identity())
     if args.action == "doctor":
-        print(json.dumps(probe(read(directory / "state.json"), role)))
+        print(json.dumps(probe(state, role)))
         return
     if args.action in ("spawn", "stop", "assign") or (args.action == "send" and args.wake):
-        probe(read(directory / "state.json"), role)
+        probe(state, role)
     if args.action == "wait":
         deadline = time.monotonic() + min(max(args.timeout, 0), 60)
         while True:
@@ -2807,15 +3020,23 @@ def control(argv):
             validate_model_ceiling(state["config"].get("model"), state["config"].get("effort"),
                                    model, effort)
             brief = Path(args.file).read_text()
-            pane = tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", state["members"]["lead"]["pane"], "-c", state["cwd"], runner(directory, args.name))
+            window, pane = spawn_team_pane(state, directory, args.name, active)
             try:
                 tmux("set-option", "-p", "-t", pane, "@agent_team", state["id"])
                 tmux("set-option", "-p", "-t", pane, "@agent_team_role", "worker")
+                if owner := state.get("direction_owner"):
+                    tmux("set-option", "-p", "-t", pane, "@agent_team_member", args.name)
+                    tmux("set-option", "-p", "-t", pane, "@workbench_direction_parent", owner["pane"])
+                    tmux("set-option", "-w", "-t", window, "pane-border-status", "top")
+                    tmux("set-option", "-w", "-t", window, "pane-border-format", TEAM_BORDER_FORMAT)
                 tmux("select-pane", "-t", pane, "-T", args.name)
                 assignment = new_assignment() if state.get("protocol_version", 1) >= 2 else None
+                state["window"] = window
                 state["members"][args.name] = {"pane": pane, "status": "running", "cursor": 0,
                                                "brief": brief, "model": model, "effort": effort,
                                                "assignment": assignment, "assignment_history": []}
+                if args.no_yolo:
+                    state["members"][args.name]["yolo"] = False
                 layout(state)
             except BaseException:
                 tmux("kill-pane", "-t", pane, check=False)
@@ -2924,7 +3145,9 @@ def control(argv):
             write(directory / "state.json", state)
             wake_status = "not_requested"
             if args.action == "send" and args.wake:
-                if state["members"][target]["status"] not in ("ready", "blocked", "assigned"):
+                if target == "lead" and state.get("direction_owner"):
+                    wake_status = "owner_mailbox"
+                elif state["members"][target]["status"] not in ("ready", "blocked", "assigned"):
                     wake_status = "not_idle"
                 else:
                     try:
@@ -2947,7 +3170,8 @@ def control(argv):
             message["acknowledged"] = True
             result = {"acknowledged": args.id}
         elif args.action == "status":
-            result = {n: {"pane": m["pane"], "status": m["status"], "alive": owned(state, m["pane"]),
+            result = {n: {"pane": m["pane"], "status": m["status"],
+                                "alive": team_owner_alive(state) if n == "lead" else owned(state, m["pane"]),
                                 "assignment": m.get("assignment"),
                                 "model": m.get("model", state["config"].get("model") if n == "lead" else state["config"].get("worker_model")),
                                 "effort": m.get("effort", state["config"].get("effort") if n == "lead" else state["config"].get("worker_effort")),
@@ -2983,6 +3207,8 @@ def main():
     global CODEX_RADAR_MENU_CACHE, CODEX_RADAR_RUNTIME
     CODEX_RADAR_RUNTIME = True
     argv = sys.argv[1:]
+    if argv and argv[0] == "direction":
+        return direction_command(argv[1:])
     if argv and argv[0] == "recommendations":
         return recommendation_command(argv[1:])
     if argv and argv[0] == "benchmarks":
@@ -3090,6 +3316,7 @@ def main():
 
               "       agent-team solo traex budget [TraeX args]\n"
               "       agent-team run <traex|opencode|claude> [--budget] [--no-yolo] [CLI args]\n"
+              "       agent-team direction --help\n"
               "       agent-team <spawn|assign|send|report|receive|ack|wait|status|stop|doctor> --help\n"
               "Team default: YOLO and native subagents. --no-yolo inherits CLI permissions. --tmux: interactive pane workers only.\n"
               "--team-dry-run and --solo-dry-run print launch plans without starting an agent.\n"
