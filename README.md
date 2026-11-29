@@ -51,9 +51,9 @@ agent-team direction pane status
 agent-team direction pane receive
 ```
 
-To add a subdirection yourself, use `agent-team direction spawn-window NAME
---session DIRECTION` from your terminal, or choose **Subdirection in this
-direction** in the Workbench Create menu.
+To request a subdirection yourself, choose **Ask owner to add a subdirection**
+in the Workbench Create menu and tell the direction owner what to add. The
+window creation command checks the main direction owner's identity.
 
 Pane subagents share a separate team window scoped to their owner. Their
 assignment, report, and acknowledgment commands use the same pane-team

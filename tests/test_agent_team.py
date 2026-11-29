@@ -44,7 +44,9 @@ class AdapterTests(unittest.TestCase):
                 bridge.assert_called_once_with('complete', '--pane', '%3')
                 bridge.reset_mock()
                 identity['role'] = 'subdirection-owner'
-                for args in (['spawn-window', 'Another owner'], ['assign', '--pane', '%3', '--file', str(brief)]):
+                for args in (['spawn-window', 'Another owner'],
+                             ['spawn-window', 'Another owner', '--session', '$1'],
+                             ['assign', '--pane', '%3', '--file', str(brief)]):
                     with self.assertRaisesRegex(RuntimeError, 'main direction owner'):
                         TEAM.direction_command(args)
                 bridge.assert_not_called()
@@ -53,6 +55,13 @@ class AdapterTests(unittest.TestCase):
                 bridge.reset_mock()
                 TEAM.direction_command(['complete'])
                 bridge.assert_called_once_with('complete')
+
+    def test_direction_window_requires_verified_identity_even_with_session_selector(self):
+        with patch.object(TEAM, 'direction_identity', side_effect=RuntimeError('Unverified caller')), \
+                patch.object(TEAM, 'workbench_direction') as bridge:
+            with self.assertRaisesRegex(RuntimeError, 'Unverified caller'):
+                TEAM.direction_command(['spawn-window', 'Unverified', '--session', '$1'])
+        bridge.assert_not_called()
 
     def test_restored_panes_rebuild_team_policy_without_replaying_prompts(self):
         self.assertEqual(TEAM.resume_options(['--sandbox', 'read-only', 'old prompt', '--', 'more']),
