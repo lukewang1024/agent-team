@@ -51,6 +51,10 @@ agent-team direction pane status
 agent-team direction pane receive
 ```
 
+To add a subdirection yourself, use `agent-team direction spawn-window NAME
+--session DIRECTION` from your terminal, or choose **Subdirection in this
+direction** in the Workbench Create menu.
+
 Pane subagents share a separate team window scoped to their owner. Their
 assignment, report, and acknowledgment commands use the same pane-team
 protocol as `agent-team --tmux`. Owners can read reports and reuse or stop

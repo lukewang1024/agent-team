@@ -2525,6 +2525,7 @@ def direction_command(argv):
     spawn = subs.add_parser("spawn-window", help="Start an independent subdirection owner")
     spawn.add_argument("name")
     spawn.add_argument("--file", type=Path, help="Optional UTF-8 initial assignment")
+    spawn.add_argument("--session", help="Existing Workbench direction for an explicit user-shell launch")
     assign = subs.add_parser("assign", help="Send an assignment from the direction owner to a window subagent")
     assign.add_argument("--pane", required=True)
     assign.add_argument("--file", type=Path, required=True)
@@ -2554,6 +2555,10 @@ def direction_command(argv):
                     raise
         options = ("--session", session) if session else ()
         result = workbench_direction("status", *options)
+    elif args.action == "spawn-window" and args.session:
+        # Workbench verifies the actor before allowing an explicit session target.
+        options = ("--message", args.file.read_text(encoding="utf-8")) if args.file else ()
+        result = workbench_direction("spawn", "--owner", "--name", args.name, "--session", args.session, *options)
     else:
         identity = direction_identity()
         if args.action == "pane":

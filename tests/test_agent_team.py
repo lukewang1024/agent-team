@@ -34,6 +34,9 @@ class AdapterTests(unittest.TestCase):
                 bridge.assert_called_once_with('spawn', '--owner', '--name', 'Interface', '--message',
                                                'Deliver the interface')
                 bridge.reset_mock()
+                TEAM.direction_command(['spawn-window', 'User added', '--session', '$1'])
+                bridge.assert_called_once_with('spawn', '--owner', '--name', 'User added', '--session', '$1')
+                bridge.reset_mock()
                 TEAM.direction_command(['assign', '--pane', '%3', '--file', str(brief)])
                 bridge.assert_called_once_with('assign', '--pane', '%3', '--message', 'Deliver the interface')
                 bridge.reset_mock()
