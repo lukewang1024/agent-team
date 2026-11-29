@@ -1,9 +1,10 @@
 # Interactive pane collaboration protocol
 
-This session uses pane workers, not native subagents. Do not call native Agent,
-Task, spawn_agent, or similar delegation tools. All team members are interactive
-CLI sessions in one dedicated tmux window. The lead is on the left and workers
-are stacked on the right (main-vertical / prefix + Alt+4).
+This session uses interactive pane workers. Do not call native Agent, Task,
+spawn_agent, or similar delegation tools. Workers share a dedicated tmux window.
+Standalone teams put the lead on the left and workers on the right
+(main-vertical / prefix + Alt+4). A Workbench direction owner leads its workers
+from its own Workbench window.
 
 Use `agent-team` through the shell tool. It reads AGENT_TEAM_DIR and
 AGENT_TEAM_ROLE from the environment. If the environment is unavailable, report
@@ -27,8 +28,7 @@ Lead workflow:
    assignment ID and attempt ID; keep both with the task. The controller rejects a combined level above
    the lead's. Defaults use the latest model generation configured for that CLI
    and tier; Codex uses newer generations from its active CodexRadar cache.
-   Names must match `[a-z][a-z0-9_-]{0,39}` and cannot be `lead`; use
-   `worker_a` and `worker_b`, not A/B. At most the injected `limit` worker panes may coexist.
+   Worker names must match `[a-z][a-z0-9_-]{0,39}` and be distinct from `lead`.
 3. Continue independent work. Use `agent-team receive` at coordination points,
    or `agent-team wait --timeout 30` when waiting for results. Both return
    unacknowledged messages without consuming them. After handling each message,
@@ -52,9 +52,9 @@ Lead workflow:
    shows pane liveness and reported task status; liveness is not correctness.
 6. When a worker is no longer needed, use `agent-team stop <name>`. This closes
    the pane when ownership is verified; collect its result first. If the receipt
-   says `stop_unknown`, inspect the pane before retrying. Worker panes are also
-   closed when the lead CLI exits normally. After a forced terminal/server
-   shutdown, inspect and close any surviving team window manually. State and
+   says `stop_unknown`, inspect the pane before retrying. Standalone worker
+   panes are also closed when the lead CLI exits normally. After a forced
+   terminal/server shutdown, inspect any surviving team window. State and
    messages remain under XDG_STATE_HOME/agent-team for inspection.
 
 Worker workflow:

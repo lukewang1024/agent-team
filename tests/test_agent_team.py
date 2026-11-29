@@ -37,6 +37,9 @@ class AdapterTests(unittest.TestCase):
                 TEAM.direction_command(['assign', '--pane', '%3', '--file', str(brief)])
                 bridge.assert_called_once_with('assign', '--pane', '%3', '--message', 'Deliver the interface')
                 bridge.reset_mock()
+                TEAM.direction_command(['complete', '--pane', '%3'])
+                bridge.assert_called_once_with('complete', '--pane', '%3')
+                bridge.reset_mock()
                 identity['role'] = 'subdirection-owner'
                 for args in (['spawn-window', 'Another owner'], ['assign', '--pane', '%3', '--file', str(brief)]):
                     with self.assertRaisesRegex(RuntimeError, 'main direction owner'):
@@ -44,6 +47,9 @@ class AdapterTests(unittest.TestCase):
                 bridge.assert_not_called()
                 TEAM.direction_command(['report', '--file', str(brief)])
                 bridge.assert_called_once_with('report', '--message', 'Deliver the interface')
+                bridge.reset_mock()
+                TEAM.direction_command(['complete'])
+                bridge.assert_called_once_with('complete')
 
     def test_restored_panes_rebuild_team_policy_without_replaying_prompts(self):
         self.assertEqual(TEAM.resume_options(['--sandbox', 'read-only', 'old prompt', '--', 'more']),
@@ -184,14 +190,14 @@ class AdapterTests(unittest.TestCase):
                 policy = TEAM.model_policy(cfg, 'codex', 'native')
                 prompt = TEAM.instructions('native', cfg=cfg, tool='codex')
         self.assertEqual(cfg['model'], 'gpt-6.1-terra')
-        self.assertEqual(cfg['limit'], 4)
+        self.assertNotIn('limit', cfg)
         self.assertEqual([r['scene'] for r in policy['task_recommendations']], ['日常开发', '后台自动化'])
         self.assertEqual(policy['task_recommendations'][1]['model'], 'gpt-6-luna')
         self.assertIn('Match the subtask to the scene labels', prompt)
         self.assertIn('后台自动化', prompt)
         self.assertNotIn('难题攻坚', prompt)
         args, _ = TEAM.command('codex', cfg, 'native')
-        self.assertIn('agents.max_concurrent_threads_per_session=4', args)
+        self.assertFalse(any(arg.startswith('agents.max_concurrent_threads_per_session=') for arg in args))
 
     def test_catalog_descriptions_and_efforts_guide_worker_selection(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'CODEX_HOME': directory}):
@@ -205,20 +211,19 @@ class AdapterTests(unittest.TestCase):
         luna_efforts = [item['effort'] for item in policy['allowed_worker_settings'] if item['model'] == 'gpt-6-luna']
         self.assertEqual(luna_efforts, ['high', 'max'])
 
-    def test_team_limit_default_and_override(self):
+    def test_old_worker_caps_are_ignored(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {'XDG_CONFIG_HOME': directory}):
             folder = Path(directory) / 'agent-team'
             folder.mkdir()
-            self.assertEqual(TEAM.codex_settings(team=True, cache={})['limit'], 4)
-            self.assertEqual(TEAM.settings('claude', False)['limit'], 4)
-            self.assertEqual(TEAM.scene_settings('daily', team=True, tool='traex')['limit'], 4)
-            for limit in (1, 6, 8):
-                (folder / 'config.json').write_text(json.dumps({'codex': {'team': {'limit': limit}}}))
-                self.assertEqual(TEAM.codex_settings(team=True, cache={})['limit'], limit)
-            for limit in (0, 9, True):
-                (folder / 'config.json').write_text(json.dumps({'codex': {'team': {'limit': limit}}}))
-                with self.assertRaisesRegex(RuntimeError, 'Team limit'):
-                    TEAM.codex_settings(team=True, cache={})
+            (folder / 'config.json').write_text(json.dumps({
+                'codex': {'team': {'limit': 1, 'yolo': False}},
+                'claude': {'team': {'limit': 1}},
+                'traex': {'scenes': {'daily': {'limit': 1}}}}))
+            codex = TEAM.codex_settings(team=True, cache={})
+            self.assertFalse(codex['yolo'])
+            self.assertNotIn('limit', codex)
+            self.assertNotIn('limit', TEAM.settings('claude', False))
+            self.assertNotIn('limit', TEAM.scene_settings('daily', team=True, tool='traex'))
 
     def test_fast_service_tier_is_only_sent_when_explicit(self):
         for flags, expected in [([], None), (['--fast'], 'fast'), (['--no-fast'], 'default')]:
@@ -883,7 +888,7 @@ class AdapterTests(unittest.TestCase):
             with patch.dict(os.environ, {'XDG_CONFIG_HOME': directory}):
                 cfg = TEAM.settings('claude', True)
                 self.assertEqual(cfg['worker_model'], 'custom')
-                self.assertEqual(cfg['limit'], 1)
+                self.assertNotIn('limit', cfg)
                 self.assertNotIn('worker_model', TEAM.settings('claude', False))
 
     def test_claude_environment_default_respects_external_value(self):
@@ -970,7 +975,7 @@ class PaneTests(unittest.TestCase):
 
         def pane_command(owner, *args):
             with patch.dict(os.environ, self.env, clear=True), \
-                    patch.object(TEAM, 'settings', return_value={'limit': 3, 'yolo': True}), \
+                    patch.object(TEAM, 'settings', return_value={'limit': 1, 'yolo': True}), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 TEAM.direction_pane_control(owner, list(args))
             return json.loads(out.getvalue())
@@ -1079,7 +1084,7 @@ class PaneTests(unittest.TestCase):
                 self.assertIn(worker['assignment_id'], args[-1])
                 self.assertIn(worker['attempt_id'], args[-1])
         self.assertIsNone(self.state()['config']['recommendation_id'])
-    def test_interactive_layout_cap_mailbox_reuse_and_stop(self):
+    def test_interactive_layout_mailbox_reuse_and_stop_above_old_cap(self):
         self.spawn('one')
         self.spawn('two')
         state = self.state()
@@ -1093,8 +1098,8 @@ class PaneTests(unittest.TestCase):
         self.assertNotEqual(positions[one][1], positions[two][1])
         self.spawn('three')
         self.spawn('four')
-        with self.assertRaisesRegex(RuntimeError, 'limit'):
-            self.spawn('five')
+        self.spawn('five')
+        self.spawn('six')
         with self.assertRaisesRegex(RuntimeError, 'Only the lead'):
             self.control('spawn', 'recursive', '--file', self.file('x', 'x'), role='one')
         self.report('one')
@@ -1107,7 +1112,7 @@ class PaneTests(unittest.TestCase):
         self.control('send', 'one', '--file', self.file('followup', hostile), '--wake')
         self.wait_for(lambda: 'team message is waiting' in self.capture('one'))
         self.assertEqual(json.loads(self.control('receive', role='one'))[0]['text'], hostile)
-        self.assertEqual(len(self.state()['members']), 5)
+        self.assertEqual(len(self.state()['members']), 7)
         self.control('stop', 'two')
         self.assertEqual(self.state()['members']['two']['status'], 'stopped')
 

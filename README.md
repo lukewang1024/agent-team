@@ -57,6 +57,12 @@ protocol as `agent-team --tmux`. Owners can read reports and reuse or stop
 workers with `agent-team direction pane`. Workbench lists the actual agent panes
 so the user can open them directly.
 
+The owner chooses how much work to run in parallel. When a pane assignment has
+been reviewed, the owner can close its worker with `agent-team direction pane
+stop NAME`. Use `agent-team direction complete --pane PANE` to mark a window
+subdirection complete and leave it open for human review. A subdirection owner
+can mark its own window complete with `agent-team direction complete`.
+
 The main direction owner sends work to a window subagent with
 `agent-team direction assign --pane PANE --file BRIEF`. Subdirection owners
 send results and requests for help with another subdirection to the main owner
@@ -160,10 +166,9 @@ and argv without starting a model session.
 
 Native mode uses each tool's own delegation: Codex/TraeX agent configuration,
 Claude's team-worker subagent definition, or OpenCode's team-worker definition.
-The default limit is four concurrent workers; Codex also receives a
-configuration cap. Use fewer when work cannot be usefully parallelized.
-TraeX/Claude/OpenCode's native cap is instruction-level. In tmux
-mode the controller enforces the pane cap and disables native delegation.
+The lead chooses the number of workers based on the work. Native execution
+follows the coding tool's own resource settings. Pane mode uses the space
+available in its tmux window.
 
 Tmux mode creates one dedicated window (or a new session when outside tmux).
 The lead is left, workers are stacked right: `main-vertical`, corresponding to
@@ -228,8 +233,8 @@ tiers to `$XDG_CONFIG_HOME/agent-team/model-levels.json`:
 Thinking ranks come from the built-in policy unless overridden. The combined
 worker level must not exceed the lead's model tier and thinking rank.
 
-Supported team keys: `model`, `effort`, `worker_model`, `worker_effort`, `limit`
-(1–8, default 4), `yolo` (boolean, default true), `args`, `worker_args` (CLI
+Supported team keys: `model`, `effort`, `worker_model`, `worker_effort`,
+`yolo` (boolean, default true), `args`, `worker_args` (CLI
 argument arrays),
 and agent-level `env` defaults. Environment defaults apply only when the
 variable is not already present externally. OpenCode models require
@@ -246,8 +251,7 @@ recommendations calculated from the launch-time measurements and only pairs
 that fit its ceiling, plus model descriptions from the local Codex catalog; it
 should match them to each subtask. When the catalog advertises supported effort levels for a model,
 worker choices omit other levels; a stale catalog is advisory. Unknown and above-ceiling pairs are omitted. These are
-advisory, and native routing remains instruction-driven. Set `codex.team.limit`
-in the override file to change its worker cap.
+advisory, and native routing remains instruction-driven.
 To rank a custom model or alias, add its positive integer tier under
 `model_tiers` in `$XDG_CONFIG_HOME/agent-team/model-levels.json`. Add a
 `model_families` suffix when a provider introduces versioned model names that

@@ -1766,12 +1766,8 @@ def codex_settings(recommendation_id=None, team=False, cache=None):
         override = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "agent-team/config.json"
         if override.exists():
             personal = read(override).get("codex", {}).get("team", {})
-            for key in ("limit", "yolo"):
-                if key in personal:
-                    value[key] = personal[key]
-    value.setdefault("limit", 4)
-    if type(value["limit"]) is not int or not 1 <= value["limit"] <= 8:
-        fail("Team limit must be an integer from 1 to 8")
+            if "yolo" in personal:
+                value["yolo"] = personal["yolo"]
     value.setdefault("yolo", team)
     if not isinstance(value["yolo"], bool):
         fail("yolo must be a boolean")
@@ -1789,7 +1785,8 @@ def scene_settings(scene=None, team=False, adjustment=None, tool="codex"):
     if override.exists():
         personal = read(override).get(tool, {})
         merge(value, personal.get("scenes", {}).get(scene, {}))
-    allowed = {"model", "effort", "lead_model", "lead_effort", "worker_model", "worker_effort", "fast", "limit", "yolo", "args", "worker_args", "env"}
+    value.pop("limit", None)  # Accept pre-upgrade configs without enforcing their worker cap.
+    allowed = {"model", "effort", "lead_model", "lead_effort", "worker_model", "worker_effort", "fast", "yolo", "args", "worker_args", "env"}
     if set(value) - allowed:
         fail("Unknown scene settings: " + ", ".join(sorted(set(value) - allowed)))
     for key in ("args", "worker_args"):
@@ -1817,12 +1814,9 @@ def scene_settings(scene=None, team=False, adjustment=None, tool="codex"):
             fail("Unknown " + tool + " adjustment: " + adjustment)
         value.update(adjustment_value)
     value.update(scene=scene, adjustment=adjustment)
-    value.setdefault("limit", 4)
     value.setdefault("yolo", team)
     if not isinstance(value["yolo"], bool):
         fail("Scene yolo must be a boolean")
-    if type(value["limit"]) is not int or not 1 <= value["limit"] <= 8:
-        fail("Team limit must be an integer from 1 to 8")
     return value
 
 
@@ -1986,9 +1980,7 @@ def settings(tool, budget, expert=False):
     value.setdefault("yolo", True)
     if not isinstance(value["yolo"], bool):
         fail("yolo must be a boolean")
-    value.setdefault("limit", 4)
-    if type(value["limit"]) is not int or not 1 <= value["limit"] <= 8:
-        fail("Team limit must be an integer from 1 to 8")
+    value.pop("limit", None)
     for key in ("model", "effort", "worker_model", "worker_effort"):
         if value.get(key) is not None and not isinstance(value[key], str):
             fail(f"{key} must be a string or null")
@@ -2075,7 +2067,7 @@ def instructions(mode, worker=False, cfg=None, budget=False, expert=False, tool=
               "scene:" + scene + ":team" if scene else
               "team-expert" if expert else "team-budget" if budget else "team")
     selected = {"recommendation_id": recommendation_id, "scene": scene,
-                "fast": cfg.get("fast"), "preset": preset, "mode": mode, "limit": cfg.get("limit", 4),
+                "fast": cfg.get("fast"), "preset": preset, "mode": mode,
                 **{key: cfg.get(key) for key in ("model", "effort", "worker_model", "worker_effort")}}
     policy = model_policy(cfg, tool, mode)
     if worker:
@@ -2160,7 +2152,6 @@ def command(tool, cfg, mode, worker=False, extra=(), brief=None, budget=False, e
             args += ["--disable" if disabled else "--enable", "multi_agent_v2"]
         if not disabled:
             if tool == "codex":
-                args += ["-c", "agents.max_concurrent_threads_per_session=" + str(cfg["limit"])]
                 for key, dest in [("worker_model", "default_subagent_model"), ("worker_effort", "default_subagent_reasoning_effort")]:
                     if cfg.get(key):
                         args += ["-c", "agents." + dest + "=" + json.dumps(cfg[key])]
@@ -2539,6 +2530,8 @@ def direction_command(argv):
     assign.add_argument("--file", type=Path, required=True)
     report = subs.add_parser("report", help="Send a result or coordination request to the direction owner")
     report.add_argument("--file", type=Path, required=True)
+    complete = subs.add_parser("complete", help="Mark a window subdirection complete and keep its session open")
+    complete.add_argument("--pane", help="The window subagent to mark when acting as direction owner")
     pane = subs.add_parser("pane", help="Manage your pane workers with spawn, assign, send, receive, ack, status or stop",
                            add_help=False)
     pane.add_argument("arguments", nargs=argparse.REMAINDER)
@@ -2572,6 +2565,10 @@ def direction_command(argv):
             result = workbench_direction("spawn", "--owner", "--name", args.name, *options)
         elif args.action == "assign":
             result = workbench_direction("assign", "--pane", args.pane, "--message", args.file.read_text(encoding="utf-8"))
+        elif args.action == "complete":
+            require_direction_owner(identity)
+            options = ("--pane", args.pane) if args.pane else ()
+            result = workbench_direction("complete", *options)
         else:
             result = workbench_direction("report", "--message", args.file.read_text(encoding="utf-8"))
     print(json.dumps(result, ensure_ascii=False))
@@ -3011,8 +3008,6 @@ def control(argv, direction_actor=None):
             if args.name in state["members"]:
                 fail("Member already exists; use send for follow-up work")
             active = [m for n, m in state["members"].items() if n != "lead" and owned(state, m["pane"])]
-            if len(active) >= state["config"]["limit"]:
-                fail("Worker limit reached; reuse or stop an existing worker")
             model = args.model or state["config"].get("worker_model") or state["config"].get("model")
             policy = model_policy_config()
             effort = (args.effort or state["config"].get("worker_effort")
