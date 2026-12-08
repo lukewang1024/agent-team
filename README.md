@@ -140,6 +140,8 @@ agent-team recommendations status
 agent-team recommendations refresh
 agent-team start codex --recommendation <ID> --team --dry-run
 agent-team start codex --recommendation <ID> --team --tmux
+agent-team start codex --recommendation <ID> --speed fast
+agent-team start codex --recommendation <ID> --speed ultrafast
 agent-team benchmarks status
 agent-team recommendations schedule enable
 agent-team recommendations schedule status
@@ -147,9 +149,11 @@ agent-team recommendations sync --force
 agent-team recommendations schedule disable
 ```
 
-Use an `id` from `recommendations status`. Recommendations select the normal
-service tier; `--fast` and `--no-fast` explicitly override it. `--check`
-validates both selected pairs against the current CLI catalog without inference.
+Use an `id` from `recommendations status`. Recommendations select the model and
+reasoning effort. Speed is chosen independently. Direct launches accept
+`--speed fast` or `--speed ultrafast`. Existing scripts can still use `--fast`
+or `--no-fast`. `--check` validates both selected pairs and the requested speed
+against the current CLI catalog without inference.
 An unavailable or expired explicit ID fails rather than silently launching a
 different pair. When no selection is made Codex uses its defaults. The menu
 uses the last successful source snapshot and retains recent generations so a
@@ -160,7 +164,7 @@ source at most daily, and retries a failed source after five minutes. Each
 source retains its last good evidence independently. The scheduler saves the inherited PATH, proxy and
 XDG variables in a mode-0600 user file; rerun `schedule enable` if they change.
 Other environments can schedule `agent-team recommendations sync` directly.
-The CLI picker can refresh with `r` and toggle Fast off with `f`.
+The CLI picker defaults to Fast. Use `f` for Fast, `u` for Ultra Fast, and `r` to refresh the recommendations.
 
 Team defaults to YOLO; `--no-yolo` inherits CLI permissions for the entire team.
 For Codex and Trae, `--yolo` explicitly enables YOLO for Single or Team, including

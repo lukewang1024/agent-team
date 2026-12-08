@@ -825,9 +825,6 @@ def prepare_codex_radar_for_menu():
 def apply_codex_radar_recommendation(target, recommendation, key, updated_at, team_roles=True):
     target["model"] = recommendation["model"]
     target["effort"] = recommendation["effort"]
-    if isinstance(recommendation.get("fast"), bool):
-        target["fast"] = recommendation["fast"]
-        target["fast_explicit"] = True
     if team_roles:
         target["worker_model"] = recommendation["model"]
         target["worker_effort"] = recommendation["effort"]
@@ -1288,8 +1285,8 @@ def recommendation_settings(recommendation_id=None, team=False, cache=None):
             times = [value for value in times if type(value) in (int, float) and math.isfinite(value)]
             if times:
                 timestamp = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(min(times)))
-        cfg.update(model=item["model"], effort=item["effort"], fast=item.get("fast", False),
-                   fast_explicit=True, recommendation_id=item["id"], recommendation_key=item["source_key"],
+        cfg.update(model=item["model"], effort=item["effort"],
+                   recommendation_id=item["id"], recommendation_key=item["source_key"],
                    recommendation_source=item.get("source_url", terminal_bench_module().SOURCE),
                    recommendation_method=item["method"],
                    recommendation_metrics=item["metrics"], recommendation_updated_at=timestamp)
@@ -1848,8 +1845,16 @@ def validate_catalog(cfg, team, catalog):
         levels = {level["effort"] for level in available.get("supported_reasoning_levels", [])}
         if effort not in levels:
             fail("Configured reasoning effort is unavailable: " + model + " / " + effort)
-        if cfg["fast"] and "fast" not in available.get("additional_speed_tiers", []):
-            fail("Configured scene Fast mode is unavailable for " + model)
+        tier = cfg.get("service_tier") or ("fast" if cfg["fast"] else None)
+        if tier and tier not in available.get("additional_speed_tiers", []):
+            fail("Configured speed " + tier + " is unavailable for " + model)
+
+
+def codex_speed_args(cfg):
+    tier = cfg.get("service_tier")
+    if tier is None and (cfg.get("fast_explicit") or cfg.get("fast")):
+        tier = "fast" if cfg["fast"] else "default"
+    return ["-c", "service_tier=" + json.dumps(tier)] if tier is not None else []
 
 
 def start_codex(argv, tool="codex"):
@@ -1861,7 +1866,10 @@ def start_codex(argv, tool="codex"):
         parser.add_argument("--adjust", choices=["quick"])
     parser.add_argument("--team", action="store_true")
     parser.add_argument("--tmux", action="store_true")
-    parser.add_argument("--fast", action=argparse.BooleanOptionalAction, default=None)
+    speed = parser.add_mutually_exclusive_group()
+    speed.add_argument("--fast", action=argparse.BooleanOptionalAction, default=None)
+    if tool == "codex":
+        speed.add_argument("--speed", choices=("fast", "ultrafast"))
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--check", action="store_true", help="Validate scene availability without starting a session")
     permissions = parser.add_mutually_exclusive_group()
@@ -1878,6 +1886,8 @@ def start_codex(argv, tool="codex"):
     if options.fast is not None:
         cfg["fast"] = options.fast
         cfg["fast_explicit"] = True
+    if tool == "codex" and options.speed is not None:
+        cfg["service_tier"] = options.speed
     if options.yolo is not None:
         cfg["yolo"] = options.yolo
     if tool == "codex" and not has_tier_pair(cfg):
@@ -1896,8 +1906,7 @@ def start_codex(argv, tool="codex"):
         args[1:1] = ["--no-daemon"]
         if cfg.get("effort"):
             args += ["-c", "plan_mode_reasoning_effort=" + json.dumps(cfg["effort"])]
-        if cfg.get("fast_explicit") or cfg.get("fast"):
-            args += ["-c", "service_tier=" + json.dumps("fast" if cfg["fast"] else "default")]
+        args += codex_speed_args(cfg)
         args += ["-c", "agents.enabled=false"]
     else:
         args += ["--disable", "multi_agent", "--disable", "multi_agent_v2"]
@@ -2067,8 +2076,12 @@ def instructions(mode, worker=False, cfg=None, budget=False, expert=False, tool=
               "scene:" + scene + ":team" if scene else
               "team-expert" if expert else "team-budget" if budget else "team")
     selected = {"recommendation_id": recommendation_id, "scene": scene,
-                "fast": cfg.get("fast"), "preset": preset, "mode": mode,
+                "preset": preset, "mode": mode,
                 **{key: cfg.get(key) for key in ("model", "effort", "worker_model", "worker_effort")}}
+    if cfg.get("service_tier"):
+        selected["service_tier"] = cfg["service_tier"]
+    else:
+        selected["fast"] = cfg.get("fast")
     policy = model_policy(cfg, tool, mode)
     if worker:
         policy["select_per_task"] = False
@@ -2166,8 +2179,8 @@ def command(tool, cfg, mode, worker=False, extra=(), brief=None, budget=False, e
                 path.write_text(role)
                 args += ["-c", "agents.team-worker.description=" + json.dumps("Independent team work using the selected worker combination")]
                 args += ["-c", "agents.team-worker.config_file=" + json.dumps(str(path))]
-        if tool == "codex" and (cfg.get("fast_explicit") or cfg.get("fast")):
-            args += ["-c", "service_tier=" + json.dumps("fast" if cfg["fast"] else "default")]
+        if tool == "codex":
+            args += codex_speed_args(cfg)
         if effort and tool == "codex":
             args += ["-c", "plan_mode_reasoning_effort=" + json.dumps(effort)]
         if model:
@@ -3235,11 +3248,11 @@ def main():
         tool = available[int(choice) - 1]
         if tool == "codex":
             CODEX_RADAR_MENU_CACHE = prepare_recommendations()
-            no_fast = False
+            speed = "fast"
             while True:
                 recommendations = recommendation_items(CODEX_RADAR_MENU_CACHE)
                 for number, item in enumerate(recommendations, 1):
-                    print(f"{number}. {item['label']}")
+                    print(f"{number}. {item['label'].removesuffix(' + Fast')}")
                 for item in CODEX_RADAR_MENU_CACHE.get("unavailable_scenes", []):
                     if isinstance(item, dict) and isinstance(item.get("label"), str):
                         print(item["label"] + " · 暂无推荐")
@@ -3247,10 +3260,10 @@ def main():
                 if not recommendations:
                     print("Presets unavailable; Codex defaults are available.")
                 default = "1" if recommendations else "0"
-                choice = input("Preset [" + default + "] (r: refresh, f: toggle Fast off): ").strip() or default
-                if choice.lower() == "f":
-                    no_fast = not no_fast
-                    print("Fast: " + ("off" if no_fast else "follow recommendation"))
+                choice = input("Preset [" + default + "] (r: refresh, f: Fast, u: Ultra Fast): ").strip() or default
+                if choice.lower() in ("f", "u"):
+                    speed = "fast" if choice.lower() == "f" else "ultrafast"
+                    print("Speed: " + ("Fast" if speed == "fast" else "Ultra Fast"))
                     continue
                 if choice.lower() == "r":
                     try:
@@ -3271,8 +3284,7 @@ def main():
                     flags = ["--recommendation", recommendations[int(choice) - 1]["id"]]
                 else:
                     fail("Invalid recommendation selection")
-                if no_fast:
-                    flags.append("--no-fast")
+                flags.extend(["--speed", speed])
                 break
             team = input("模式: 1. Single  2. Team [1]: ").strip() or "1"
             if team not in ("1", "2"):
@@ -3309,7 +3321,7 @@ def main():
               "       agent-team recommendations <status|refresh|prepare|sync|schedule>\n"
               "       agent-team benchmarks <status|refresh>\n"
               "       agent-team <traex|opencode|claude> [--team-budget] [--tmux] [CLI args]\n"
-              "       agent-team start <codex|traex|claude|opencode> [--recommendation ID] [--scene SCENE] [--team] [--tmux] [--fast|--no-fast] [--yolo|--no-yolo] [CLI args]\n"
+              "       agent-team start <codex|traex|claude|opencode> [--recommendation ID] [--scene SCENE] [--team] [--tmux] [--speed fast|ultrafast | --fast | --no-fast] [--yolo|--no-yolo] [CLI args]\n"
               "Codex recommendations use ModelDial, Terminal-Bench and CUA-Speedrun; without a recommendation Codex uses its defaults. Trae scenes: daily|hard|batch.\n"
 
               "       agent-team solo traex budget [TraeX args]\n"

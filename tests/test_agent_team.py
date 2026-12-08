@@ -413,7 +413,7 @@ class AdapterTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             TEAM.main()
         launch.assert_called_once_with(
-            ['--recommendation', 'blue-team-1234567890', '--team'], tool='codex')
+            ['--recommendation', 'blue-team-1234567890', '--speed', 'fast', '--team'], tool='codex')
 
     def test_picker_offers_codex_defaults_and_shows_unavailable_computer_scene(self):
         cache = {'unavailable_scenes': [{'key': 'computer', 'label': '电脑自动化'}], 'recommendations': {'items': [{
@@ -427,7 +427,7 @@ class AdapterTests(unittest.TestCase):
                 patch.object(TEAM, 'start_codex') as launch, \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             TEAM.main()
-        launch.assert_called_once_with([], tool='codex')
+        launch.assert_called_once_with(['--speed', 'fast'], tool='codex')
         self.assertIn('电脑自动化 · 暂无推荐', output.getvalue())
         self.assertIn('0. Codex defaults', output.getvalue())
 
@@ -440,26 +440,26 @@ class AdapterTests(unittest.TestCase):
         with patch.object(TEAM.sys, 'argv', ['agent-team']), \
                 patch.object(TEAM.sys.stdin, 'isatty', return_value=True), \
                 patch.object(TEAM.shutil, 'which', side_effect=lambda name: '/bin/tool' if name == 'codex' else None), \
-                patch('builtins.input', side_effect=['1', 'r', '1', '1']), \
+                patch('builtins.input', side_effect=['1', 'u', 'r', '1', '1']), \
                 patch.object(TEAM, 'prepare_recommendations', side_effect=[cache('old-1'), cache('new-2')]), \
                 patch.object(TEAM, 'sync_all_benchmarks', return_value={'status': 'updated'}) as refresh, \
                 patch.object(TEAM, 'start_codex') as launch, contextlib.redirect_stdout(io.StringIO()):
             TEAM.main()
         refresh.assert_called_once_with(force=True)
-        launch.assert_called_once_with(['--recommendation', 'new-2'], tool='codex')
+        launch.assert_called_once_with(['--recommendation', 'new-2', '--speed', 'ultrafast'], tool='codex')
 
-    def test_picker_can_turn_off_recommended_fast(self):
+    def test_picker_can_switch_back_to_fast(self):
         cache = {'source_url': TEAM.codex_radar_options()['url'], 'recommendations': {'items': [{
             'id': 'daily-123', 'source_key': 'daily', 'label': 'daily + Fast',
             'model': 'gpt-6.1-terra', 'effort': 'max', 'fast': True}]}}
         with patch.object(TEAM.sys, 'argv', ['agent-team']), \
                 patch.object(TEAM.sys.stdin, 'isatty', return_value=True), \
                 patch.object(TEAM.shutil, 'which', side_effect=lambda name: '/bin/tool' if name == 'codex' else None), \
-                patch('builtins.input', side_effect=['1', 'f', '1', '1']), \
+                patch('builtins.input', side_effect=['1', 'u', 'f', '1', '1']), \
                 patch.object(TEAM, 'prepare_recommendations', return_value=cache), \
                 patch.object(TEAM, 'start_codex') as launch, contextlib.redirect_stdout(io.StringIO()):
             TEAM.main()
-        launch.assert_called_once_with(['--recommendation', 'daily-123', '--no-fast'], tool='codex')
+        launch.assert_called_once_with(['--recommendation', 'daily-123', '--speed', 'fast'], tool='codex')
 
     def test_picker_shows_all_presets_and_honors_optional_limit(self):
         cache = {'source_url': TEAM.codex_radar_options()['url'], 'recommendations': {'items': [
@@ -532,7 +532,7 @@ class AdapterTests(unittest.TestCase):
             TEAM.validate_scene_models(cfg, True)
             model['additional_speed_tiers'] = []
             path.write_text(json.dumps({'models':[model]}))
-            with self.assertRaisesRegex(RuntimeError, 'Fast mode is unavailable'):
+            with self.assertRaisesRegex(RuntimeError, 'speed fast is unavailable'):
                 TEAM.validate_scene_models(cfg, True)
             cfg = dict(cfg, fast=False, effort='ultra')
             with self.assertRaisesRegex(RuntimeError, 'reasoning effort is unavailable'):
@@ -607,30 +607,35 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual((selected['model'], selected['worker_model'], selected['worker_effort']),
                          ('gpt-6-luna', 'gpt-6-luna', 'max'))
         self.assertFalse(selected['fast'])
-        self.assertTrue(selected['fast_explicit'])
+        self.assertNotIn('fast_explicit', selected)
 
-    def test_recommended_fast_propagates_and_can_be_overridden(self):
-        document = "<h2>站长推荐</h2><h3>日常开发</h3><p>GPT-6.1 Terra Max + Fast</p>"
+    def test_recommendations_leave_single_and_team_speed_unchanged(self):
+        document = ("<h2>站长推荐</h2><h3>日常开发</h3><p>GPT-6.1 Terra Max + Fast</p>"
+                    "<h3>蓝队任务</h3><p>GPT-6.1 Sol High</p>")
         items = TEAM.normalize_codex_radar_html(document, TEAM.codex_radar_options())['items']
+        self.assertEqual([item['fast'] for item in items], [True, False])
         for item in items:
             item.update(worker_model=item['model'], worker_effort=item['effort'],
                         method=TEAM.RECOMMENDATION_METHOD, metrics={})
         cache = {'version': 2, 'source_url': TEAM.codex_radar_options()['url'],
                  'recommendations': {'items': items}}
-        for team in (False, True):
-            for override, expected in (([], 'fast'), (['--no-fast'], 'default')):
-                with self.subTest(team=team, override=override), \
-                        patch.object(TEAM, 'CODEX_RADAR_RUNTIME', True), \
-                        patch.object(TEAM, 'CODEX_RADAR_MENU_CACHE', cache), \
-                        contextlib.redirect_stdout(io.StringIO()) as output:
-                    TEAM.start_codex(['--recommendation', items[0]['id'], '--dry-run'] +
-                                     (['--team'] if team else []) + override)
-                plan = json.loads(output.getvalue())
-                self.assertEqual(plan['config']['fast'], expected == 'fast')
-                self.assertIn('service_tier="' + expected + '"', plan['argv'])
-                if team:
-                    worker, _ = TEAM.command('codex', plan['config'], 'tmux', worker=True)
-                    self.assertIn('service_tier="' + expected + '"', worker)
+        for item in items:
+            for mode in ([], ['--team'], ['--team', '--tmux']):
+                for flags, tier in (([], None), (['--speed', 'fast'], 'fast'),
+                                    (['--speed', 'ultrafast'], 'ultrafast'),
+                                    (['--no-fast'], 'default'), (['--fast'], 'fast')):
+                    with self.subTest(item=item['id'], mode=mode, flags=flags), \
+                            patch.object(TEAM, 'CODEX_RADAR_RUNTIME', True), \
+                            patch.object(TEAM, 'CODEX_RADAR_MENU_CACHE', cache), \
+                            contextlib.redirect_stdout(io.StringIO()) as output:
+                        TEAM.start_codex(['--recommendation', item['id'], '--dry-run'] + mode + flags)
+                    plan = json.loads(output.getvalue())
+                    expected = [] if tier is None else ['service_tier=' + json.dumps(tier)]
+                    self.assertEqual(plan['config']['model'], item['model'])
+                    self.assertEqual([arg for arg in plan['argv'] if arg.startswith('service_tier=')], expected)
+                    if mode:
+                        worker, _ = TEAM.command('codex', plan['config'], plan['mode'], worker=True)
+                        self.assertEqual([arg for arg in worker if arg.startswith('service_tier=')], expected)
 
     def test_codex_radar_refresh_fetches_and_caches_dynamic_recommendations(self):
         document = "<h2>站长推荐</h2><h3>日常开发</h3><p>GPT-6.1 Terra Max + Fast</p>"

@@ -205,7 +205,7 @@ class RadarRecommendationTests(unittest.TestCase):
             plan = json.loads(output.getvalue())
             self.assertIn(selected['model'], plan['argv'])
             self.assertIn('model_reasoning_effort="' + selected['effort'] + '"', plan['argv'])
-            self.assertIn('service_tier="default"', plan['argv'])
+            self.assertFalse(any(arg.startswith('service_tier=') for arg in plan['argv']))
             with patch.object(TEAM, 'latest_models_by_tier', return_value={
                     1: 'gpt-6-luna', 2: 'gpt-6.1-terra', 3: 'gpt-6.1-sol', 4: 'gpt-6-astra'}):
                 policy = TEAM.model_policy(cfg, 'codex', 'native')
