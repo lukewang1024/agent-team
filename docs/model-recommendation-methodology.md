@@ -69,18 +69,19 @@ for these two cases.
 | Complex problem solving | 85 | 1/1 | 5/2 |
 | Small, verifiable background tasks | 60 | 12/1 | 18/1.5 |
 
-Desktop automation compares only exact Codex variants from both CUA-Speedrun
-task sets, with equal score weights and geometric means for cost and time.
-Older recommendation IDs remain resolvable from recent saved generations.
-Terminal-Bench remains available for independent terminal evidence and the
-older hard-scene path before the new ModelDial publication is available.
-[CUA-Speedrun OSWorld 50](https://cuaspeedrun.com/dataset-osworld-energy50-representative.html)
-· [CUA-Speedrun OSWorld 2.0](https://cuaspeedrun.com/dataset-osworld2-k52.html)
-· [Terminal-Bench 4.1](https://www.tbench.ai/?version=4.1)
+Desktop automation remains a ModelDial scene with insufficient evidence. Its
+published autonomous cases cover container engineering, its coding frontend
+score covers frontend implementation, and its Harness Rankings vary tools
+around one reference model. A desktop recommendation needs comparable GUI
+task results by model and reasoning effort, including quality, elapsed time,
+and cost. This scene offers manual profiles while that evidence is unavailable.
+Historical recommendation IDs remain resolvable from recent saved generations.
+[ModelDial methodology](https://modeldial.com/en/method)
+· [Harness Rankings](https://modeldial.com/en/leaderboard/harness)
 
 ## Refresh and attribution
 
-The optional user timer checks every five minutes and fetches each source
+The optional user timer checks every five minutes and refreshes ModelDial
 after 24 hours, with a five-minute retry after failure. Refresh records
 publication hashes, retains the latest 12 ModelDial raw snapshots under
 `$XDG_STATE_HOME/agent-team/modeldial`, and publishes advisory coverage.

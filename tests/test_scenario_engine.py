@@ -5,144 +5,121 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
+import modeldial
 import scenario_engine as engine
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LOADER = importlib.machinery.SourceFileLoader('agent_team_multisource_test', str(ROOT / 'bin/agent-team'))
+LOADER = importlib.machinery.SourceFileLoader("agent_team_modeldial_test", str(ROOT / "bin/agent-team"))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
 TEAM = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(TEAM)
 
 
 def model_row(model, effort, quality, cost, minutes):
-    axis = {"quality": quality, "cost_usd": cost, "minutes": minutes}
-    return {"model": model, "effort": effort, "candidate_id": model + ':' + effort,
-            "axes": {name: dict(axis) for name in ("backend", "frontend", "knowledge")}}
-
-
-def desktop_row(model, effort, quality, cost, minutes):
-    return {"model": model, "effort": effort, "quality": quality,
-            "cost_usd": cost, "minutes": minutes, "run_id": model + ':' + effort, "task_count": 50}
+    identifier = f"codex-local:{model}:{effort}"
+    return {
+        "model": model, "effort": effort, "candidate_id": identifier,
+        "connection": "codex-local", "hidden": False,
+        "observation": {
+            "quality": quality, "cost_usd": cost, "minutes": minutes,
+            "cost_coverage": "complete", "result_id": "result-" + identifier,
+            "case_scores": [quality, quality], "cycle_id": "default",
+            "cohort": ["autonomous", "contract", "policy", "profile", modeldial.CLOSURE_POLICY,
+                       "codex-local", "complete"],
+        },
+    }
 
 
 def inputs():
-    rows = [model_row("gpt-6.2-sol", "high", 95, 1, 8),
-            model_row("gpt-6.2-sol", "medium", 90, .5, 5),
+    rows = [model_row("gpt-6.3-astra", "medium", 95, 3, 9),
+            model_row("gpt-6.2-sol", "high", 90, 1, 8),
+            model_row("gpt-6.2-sol", "medium", 84, .5, 5),
             model_row("gpt-6.1-terra", "xhigh", 78, .15, 3),
             model_row("gpt-6-luna", "medium", 24, .01, 1)]
-    first = [desktop_row("gpt-6.1-terra", "medium", 82, .1, 2),
-             desktop_row("gpt-6.1-terra", "high", 84, .2, 3),
-             desktop_row("gpt-5.6-luna", "low", 70, .03, 4)]
-    second = [desktop_row("gpt-6.1-terra", "medium", 60, .5, 10),
-              desktop_row("gpt-6.1-terra", "high", 70, .8, 15)]
-    terminal = [dict(model="gpt-6.2-sol", effort="max", quality=70, ci95=2,
-                     cost_usd_per_task=1, minutes_per_task=12),
-                dict(model="gpt-6.2-astra", effort="max", quality=70.5, ci95=2,
-                     cost_usd_per_task=5, minutes_per_task=18)]
-    return {"modeldial": {"source": "https://example.test/modeldial", "board": "m1", "rows": rows},
-            "cua_osworld": {"source": "https://example.test/os1", "board": "os1", "rows": first},
-            "cua_osworld2": {"source": "https://example.test/os2", "board": "os2", "rows": second},
-            "terminal_bench": {"source": "https://example.test/terminal", "board": "tb", "rows": terminal}}
+    catalog = {}
+    for row in rows:
+        catalog.setdefault(row["model"], {"supported_reasoning_levels": []})["supported_reasoning_levels"].append(
+            {"effort": row["effort"]})
+    benchmark = {"format": modeldial.FORMAT, "source": modeldial.SOURCE, "board": "m1", "rows": rows,
+                 "publication_key": "release-m1"}
+    return benchmark, catalog
 
 
 class ScenarioEngineTests(unittest.TestCase):
-    def test_cost_time_and_quality_are_computed_and_small_margins_are_explicit(self):
-        profile = {"id": "daily", "label": "daily", "axes": {"backend": 1.0},
-                   "lead": {"cost": 2, "time": 1}}
-        benchmark = inputs()["modeldial"]
-        result = engine.modeldial_rank(benchmark, profile, "lead", 1.0)
+    def test_cost_time_quality_and_small_margin_are_explicit(self):
+        benchmark, catalog = inputs()
+        result = engine.modeldial_rank(benchmark, {"id": "daily", "label": "daily"}, "lead", catalog, None)
         lead = result["candidates"][0]
-        self.assertEqual((lead["model"], lead["effort"]), ("gpt-6.2-sol", "high"))
-        self.assertEqual(lead["utility"], round(95 - math.log2(8 / 10), 3))
+        self.assertEqual((lead["model"], lead["effort"]), ("gpt-6.3-astra", "medium"))
+        self.assertEqual(lead["utility"], round(95 - 2 * math.log2(3) - math.log2(.9), 3))
         self.assertEqual(result["decision_rule"], "lowest_cost_within_fixed_utility_margin")
         self.assertEqual(result["close_points"], 1)
 
-    def test_desktop_only_compares_exact_pairs_present_on_both_task_sets(self):
-        sources = inputs()
-        profile = {"id": "computer", "label": "computer", "lead": {"cost": 4, "time": 2}}
-        result = engine.desktop_rank(sources["cua_osworld"], sources["cua_osworld2"], profile, "lead", 1)
-        self.assertEqual(result["candidate_count"], 2)
-        self.assertEqual(result["model_count"], 1)
-        self.assertTrue(all(r["model"] == "gpt-6.1-terra" for r in result["candidates"]))
-        selected = result["candidates"][0]
-        left, right = selected["benchmarks"]
-        self.assertAlmostEqual(selected["quality"], (left["quality"] + right["quality"]) / 2)
-        self.assertAlmostEqual(selected["cost_proxy"], math.sqrt(left["cost_usd"] * right["cost_usd"]))
-
-    def test_four_scenes_use_distinct_sources_and_worker_ceiling(self):
-        snapshot = TEAM.calculate_scenario_recommendations(inputs(), {})
+    def test_scenes_use_only_modeldial_and_respect_the_worker_ceiling(self):
+        benchmark, catalog = inputs()
+        snapshot = TEAM.calculate_scenario_recommendations(
+            {"modeldial": benchmark, "terminal_bench": benchmark, "cua_osworld": benchmark,
+             "cua_osworld2": benchmark}, catalog)
         items = {item["source_key"]: item for item in snapshot["recommendations"]["items"]}
-        self.assertEqual(set(items), {"daily", "computer", "hard", "background"})
-        self.assertEqual((items["daily"]["model"], items["daily"]["effort"]), ("gpt-6.2-sol", "high"))
-        self.assertEqual((items["daily"]["worker_model"], items["daily"]["worker_effort"]),
-                         ("gpt-6.2-sol", "medium"))
-        self.assertEqual((items["hard"]["model"], items["hard"]["effort"]), ("gpt-6.2-sol", "max"))
-        self.assertEqual((items["background"]["model"], items["background"]["worker_model"]),
-                         ("gpt-6.1-terra", "gpt-6-luna"))
-        self.assertEqual(items["computer"]["metrics"]["lead"]["source"], "cua")
-        self.assertEqual(items["hard"]["metrics"]["lead"]["source"], "terminal_bench")
+        self.assertEqual(set(items), {"daily", "hard", "background"})
+        self.assertEqual(set(snapshot["sources"]), {"modeldial"})
+        unavailable, = snapshot["unavailable_scenes"]
+        self.assertEqual((unavailable["key"], unavailable["code"], unavailable["measured_pairs"]),
+                         ("computer", "desktop_evidence_insufficient", 0))
         for item in items.values():
-            self.assertEqual(item["label"], item["metrics"]["lead"]["label"] + " · "
-                             + item["model"] + " / " + item["effort"])
-            self.assertIn("source_url", item)
-            self.assertIn("source", item["metrics"]["lead"])
+            self.assertEqual(item["metrics"]["lead"]["source"], "modeldial")
+            self.assertEqual(item["metrics"]["worker"]["source"], "modeldial")
             cfg = TEAM.recommendation_settings(item["id"], team=True, cache=snapshot)
             TEAM.validate_model_ceiling(cfg["model"], cfg["effort"], cfg["worker_model"], cfg["worker_effort"])
-            policy = TEAM.model_policy(cfg, "codex", "native")
-            self.assertIn((cfg["worker_model"], cfg["worker_effort"]),
-                          {(choice["model"], choice["effort"]) for choice in policy["allowed_worker_settings"]})
-            self.assertTrue(any(choice["model"] == cfg["worker_model"] and choice["effort"] == cfg["worker_effort"]
-                                for choice in policy["task_recommendations"]))
-            for suggestion in cfg["worker_recommendations"]:
-                TEAM.validate_model_ceiling(cfg["model"], cfg["effort"], suggestion["model"], suggestion["effort"])
+            self.assertNotIn("computer", {choice["id"] for choice in cfg["worker_recommendations"]})
+            self.assertTrue(all(choice["source"] == "modeldial" for choice in cfg["worker_recommendations"]))
 
-    def test_missing_source_is_not_silently_filled_from_another_benchmark(self):
-        sources = inputs()
-        del sources["cua_osworld2"]
-        snapshot = TEAM.calculate_scenario_recommendations(sources, {})
-        self.assertNotIn("computer", {x["source_key"] for x in snapshot["recommendations"]["items"]})
-        self.assertIn("computer", {x["key"] for x in snapshot["unavailable_scenes"]})
+    def test_missing_or_legacy_modeldial_does_not_fall_back_to_another_source(self):
+        benchmark, catalog = inputs()
+        for sources in (
+            {"terminal_bench": benchmark, "cua_osworld": benchmark, "cua_osworld2": benchmark},
+            {"modeldial": {"board": "older-coding-publication", "rows": benchmark["rows"]}},
+        ):
+            snapshot = TEAM.calculate_scenario_recommendations(sources, catalog)
+            self.assertFalse(snapshot["recommendations"]["items"])
+            self.assertEqual({entry["key"] for entry in snapshot["unavailable_scenes"]},
+                             {"daily", "computer", "hard", "background"})
 
     def test_dispatch_catalog_translation_preserves_existing_recommendation_ids(self):
         profiles = TEAM.scenario_profiles()
+        benchmark, catalog = inputs()
         self.assertTrue(all(profile["label_en"] for profile in profiles["scenes"]))
-        translated = TEAM.calculate_scenario_recommendations(inputs(), {})
+        translated = TEAM.calculate_scenario_recommendations({"modeldial": benchmark}, catalog)
         previous = {**profiles, "scenes": [
             {key: value for key, value in scene.items() if key != "label_en"} for scene in profiles["scenes"]
         ]}
         with patch.object(TEAM, "scenario_profiles", return_value=previous):
-            original = TEAM.calculate_scenario_recommendations(inputs(), {})
+            original = TEAM.calculate_scenario_recommendations({"modeldial": benchmark}, catalog)
         self.assertEqual(translated["snapshot_id"], original["snapshot_id"])
         self.assertEqual(translated["recommendations"], original["recommendations"])
 
-    def test_catalog_filters_exact_model_and_effort_before_recommendation(self):
+    def test_catalog_requires_multiple_comparable_pairs_for_an_automatic_lead(self):
+        benchmark, _ = inputs()
         catalog = {"gpt-6.2-sol": {"supported_reasoning_levels": [{"effort": "medium"}]}}
-        snapshot = TEAM.calculate_scenario_recommendations(inputs(), catalog)
-        self.assertTrue(snapshot["recommendations"]["items"])
-        for item in snapshot["recommendations"]["items"]:
-            self.assertEqual((item["model"], item["effort"]), ("gpt-6.2-sol", "medium"))
-            self.assertEqual((item["worker_model"], item["worker_effort"]), ("gpt-6.2-sol", "medium"))
-        self.assertIn("computer", {item["key"] for item in snapshot["unavailable_scenes"]})
+        snapshot = TEAM.calculate_scenario_recommendations({"modeldial": benchmark}, catalog)
+        self.assertFalse(snapshot["recommendations"]["items"])
+        comparison = modeldial.rank(benchmark, "codex", modeldial.codex_catalog(catalog), "daily")
+        self.assertEqual(comparison["issue"], "single_configuration")
+        self.assertEqual(comparison["cohorts"][0]["candidates"][0]["effort"], "medium")
 
-    def test_hard_scene_falls_back_to_measured_terminal_worker_when_modeldial_is_missing(self):
-        sources = inputs()
-        del sources["modeldial"]
-        snapshot = TEAM.calculate_scenario_recommendations(sources, {})
-        item = next(item for item in snapshot["recommendations"]["items"] if item["source_key"] == "hard")
-        self.assertEqual(item["metrics"]["worker"]["source"], "terminal_bench")
-        self.assertIn("daily", {entry["key"] for entry in snapshot["unavailable_scenes"]})
-        self.assertIn("background", {entry["key"] for entry in snapshot["unavailable_scenes"]})
-
-    def test_mixed_refresh_keeps_independent_source_status_and_busy_is_not_reported_as_current(self):
-        with patch.object(TEAM, "sync_terminal_bench", return_value={"status": "updated"}), \
-                patch.object(TEAM, "sync_extra_benchmarks", return_value={"modeldial": {"status": "failed"}}):
-            result = TEAM.sync_all_benchmarks(force=True)
-        self.assertEqual(result["status"], "partial")
-        self.assertEqual(result["sources"]["modeldial"]["status"], "failed")
-        with patch.object(TEAM, "sync_terminal_bench", return_value={"status": "busy"}), \
-                patch.object(TEAM, "sync_extra_benchmarks", return_value={"modeldial": {"status": "busy"}}):
-            self.assertEqual(TEAM.sync_all_benchmarks()["status"], "busy")
+    def test_scheduled_refresh_checks_only_modeldial(self):
+        for state in ("updated", "not_due", "busy", "failed"):
+            with self.subTest(state=state), patch.object(TEAM, "sync_terminal_bench") as terminal, \
+                    patch.object(TEAM, "review_modeldial") as review, \
+                    patch.object(TEAM, "sync_extra_benchmarks",
+                                 return_value={"modeldial": {"status": state}}) as refresh:
+                result = TEAM.sync_all_benchmarks(force=True)
+                self.assertEqual(result["status"], state)
+                self.assertEqual(list(result["sources"]), ["modeldial"])
+                refresh.assert_called_once_with(["modeldial"], force=True)
+                terminal.assert_not_called()
+                self.assertEqual(review.call_count, int(state == "updated"))
 
 
 if __name__ == "__main__":

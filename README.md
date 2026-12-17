@@ -125,8 +125,10 @@ Workbench's Executor defaults shows the same evidence and can fill an exact
 Agent, model and reasoning level into a draft scene setting. Review and save
 the draft to adopt it.
 
-Codex's daily, hard and bounded background scenes use ModelDial's autonomous
-delivery cases. Desktop automation uses the separate CUA-Speedrun results.
+All automatic scenes use ModelDial. Daily development, hard engineering and
+bounded background work use the autonomous delivery cases. Desktop automation
+shows insufficient evidence because the publication lacks comparable desktop
+interaction data by model and effort. Explicit profiles remain available.
 The recommendation status includes the source, publication, coverage and
 selection trace. Each comparison is limited to a shared measurement cohort.
 See the formulas, license and limits in the
@@ -135,6 +137,7 @@ See the formulas, license and limits in the
 ```sh
 agent-team recommendations status
 agent-team recommendations modeldial --cli antigravity --scene daily
+agent-team recommendations modeldial --scene computer
 agent-team recommendations refresh
 agent-team start codex --recommendation <ID> --team --dry-run
 agent-team start codex --recommendation <ID> --team --tmux

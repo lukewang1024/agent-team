@@ -23,6 +23,17 @@ SCENES = {
 }
 
 
+UNMEASURED_SCENES = {
+    "computer": {
+        "source": "modeldial",
+        "code": "desktop_evidence_insufficient",
+        "task_scope": "desktop_interaction",
+        "measured_pairs": 0,
+        "reason": "ModelDial has no comparable desktop automation measurements by model and reasoning effort.",
+    },
+}
+
+
 def canonical_model(model):
     """Normalize casing and documented publisher prefixes, without guessing variants."""
     value = model.lower()
@@ -285,6 +296,10 @@ def overview(benchmark, catalogs):
         "batch": benchmark["board"], "published_at": benchmark["published_at"],
         "autonomous_revision": benchmark["autonomous_revision"], "sha256": benchmark["sha256"],
         "coverage": public_coverage(benchmark),
-        "scenes": {scene: [rank(benchmark, cli, catalog, scene) for cli, catalog in catalogs.items()]
-                   for scene in SCENES},
+        "unavailable_scenes": UNMEASURED_SCENES,
+        "scenes": {
+            **{scene: [rank(benchmark, cli, catalog, scene) for cli, catalog in catalogs.items()]
+               for scene in SCENES},
+            **{scene: [] for scene in UNMEASURED_SCENES},
+        },
     }

@@ -78,9 +78,29 @@ class WorkbenchDispatchTests(unittest.TestCase):
             selected = self.resolve(defaults={"default": {"cli": "traex", "preset": "hard"}})
         self.assertEqual(selected["selected"], {"cli": "traex", "model": "trae-hard", "effort": "high"})
         preset.assert_called_once_with("hard", tool="traex")
-        item = {"id": "daily-evidence", "source_key": "daily", "model": "gpt-daily", "effort": "low"}
+        item = {"id": "daily-evidence", "source_key": "daily", "model": "gpt-daily", "effort": "low",
+                "method": team.RECOMMENDATION_METHOD}
         with patch.object(team, "read_recommendation_cache", return_value={"recommendations": {"items": [item]}}), \
              patch.object(team, "recommendation_settings", return_value=item) as recommendation:
             selected = self.resolve(scene="daily")
         self.assertEqual(selected["selected"]["model"], "gpt-daily")
         recommendation.assert_called_once_with("daily-evidence")
+    def test_desktop_blocks_an_old_automatic_cua_choice_and_preserves_explicit_settings(self):
+        historical = {
+            "id": "computer-legacy-v2", "source_key": "computer", "model": "gpt-6.1-terra", "effort": "xhigh",
+            "worker_model": "gpt-6.1-terra", "worker_effort": "high", "method": "scenario-multisource-v2",
+            "metrics": {"lead": {"source": "cua"}, "worker": {"source": "cua"}},
+        }
+        cache = {"recommendations": {"items": [historical]}}
+        with patch.object(team, "read_recommendation_cache", return_value=cache):
+            with self.assertRaisesRegex(RuntimeError, "ModelDial has no comparable desktop"):
+                self.resolve(scene="computer")
+            explicit = self.resolve(scene="computer", override=self.request["legacy"])
+            self.assertEqual(explicit["source"], "explicit")
+            self.assertEqual(explicit["selected"], self.request["legacy"])
+        with patch.object(team, "read_recommendation_cache",
+                          return_value={"history": [cache], "recommendations": {"items": []}}):
+            profile = {"cli": "codex", "recommendation": "computer-legacy-v2"}
+            settings = self.resolve(scene="computer", defaults={"scenes": {"computer": {"default": profile}}})
+            self.assertEqual(settings["selected"],
+                             {"cli": "codex", "model": "gpt-6.1-terra", "effort": "xhigh", "speed": "standard"})
