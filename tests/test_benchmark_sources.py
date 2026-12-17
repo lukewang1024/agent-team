@@ -1,4 +1,5 @@
 import fcntl
+import gzip
 import io
 import json
 import os
@@ -9,20 +10,39 @@ from unittest.mock import patch
 import urllib.error
 
 import benchmark_sources as sources
+import modeldial
+from modeldial_catalogs import antigravity_models
 
 
 def modeldial_document():
-    entries, metrics = [], {}
-    for model, effort, backend in (("gpt-6.2-sol", "high", 90), ("gpt-6-luna", "medium", 35)):
-        key = "codex-local:" + model + ":" + effort
-        entries.append({"candidate_id": key, "connection_id": "codex-local", "model_id": model,
-                        "reasoning_effort": effort, "backend_score": backend, "frontend_score": 70,
-                        "knowledge_score": 65, "score_policy": "five-axis"})
-        metrics[key] = {axis: {"estimated_api_cost_usd": 0.5, "elapsed_ms": 60000,
-                               "cost_coverage": "complete"}
-                        for axis in ("backend", "frontend", "knowledge")}
+    entries, metrics, evaluations = [], {}, []
+    for cid, connection, model, effort, quality, cost, elapsed in (
+        ("original-high", "codex-local", "gpt-6.2-sol", "high", 90, 2, 90),
+        ("original-medium", "codex-local", "gpt-6.2-sol", "medium", 80, 1, 60),
+        ("dominated-low", "codex-local", "gpt-6.2-sol", "low", 80, 3, 60),
+        ("mixed-measure", "other", "gpt-6.2-sol", "high", 100, 0.01, 10),
+        ("published-alias", "openrouter", "google/gemini-4-neon", "high", 87, 2, 80),
+        ("not-local-default", "openrouter", "google/gemini-4-neon", "default", 99, 1, 10),
+    ):
+        entries.append({"candidate_id": cid, "connection_id": connection, "model_id": model,
+                        "reasoning_effort": effort, "mainline_closure_score": quality,
+                        "score_policy": "five-axis"})
+        metrics[cid] = {"mainline_closure": {
+            "estimated_api_cost_usd": cost, "elapsed_ms": 1000 * elapsed,
+            "cost_coverage": "complete", "result_id": "result-" + cid,
+        }}
+        evaluations.append({
+            "candidate_id": cid, "model_id": model, "reasoning_effort": effort,
+            "result_id": "result-" + cid, "policy_id": "scoring", "profile_id": "published",
+            "contract_sha256": "sha256:contract", "cycle_id": "release", "mainline_closure": {
+                "score": quality, "c2_score": quality, "c3_score": quality,
+                "cost_coverage": "complete", "elapsed_seconds": elapsed,
+                "estimated_api_cost_usd": cost, "policy_id": modeldial.CLOSURE_POLICY,
+            },
+        })
     return {"snapshot": {"batch_id": "batch-1", "published_at": "2026-11-18", "entries": entries},
-            "publicationKey": "sha256:test", "metrics": metrics}
+            "publicationKey": "sha256:test", "metrics": metrics,
+            "autonomousExecution": {"board_id": "autonomous", "revision": "active", "rows": evaluations}}
 
 
 def cua_row(model, effort, quality, cost, seconds, **extra):
@@ -53,20 +73,44 @@ class Opener:
 
 
 class BenchmarkSourceTests(unittest.TestCase):
-    def test_modeldial_joins_exact_codex_efforts_and_complete_axes(self):
+    def test_modeldial_joins_full_publication_and_keeps_partial_rows_out_of_ranking(self):
         doc = modeldial_document()
-        extra = dict(doc["snapshot"]["entries"][0], connection_id="other")
-        doc["snapshot"]["entries"].append(extra)
-        doc["metrics"]["codex-local:gpt-6-luna:medium"]["frontend"]["cost_coverage"] = "partial"
+        doc["metrics"]["not-local-default"]["mainline_closure"]["cost_coverage"] = "partial"
         parsed = sources.parse_modeldial(json.dumps(doc))
-        self.assertEqual(len(parsed["rows"]), 2)
-        luna = next(row for row in parsed["rows"] if row["model"] == "gpt-6-luna")
-        self.assertNotIn("frontend", luna["axes"])
-        self.assertEqual(parsed["harness"], "codex-local")
+        self.assertEqual(len(parsed["rows"]), 6)
+        self.assertEqual(modeldial.public_coverage(parsed)["duplicate_pair_count"], 1)
+        self.assertEqual(modeldial.public_coverage(parsed)["closure_configurations"], 5)
+        missing = parsed["rows"][-1]
+        self.assertIsNone(missing["observation"])
+        self.assertEqual(missing["axes"]["mainline_closure"]["cost_coverage"], "partial")
         self.assertEqual(parsed["license"], "CC BY 4.0")
         doc["snapshot"]["entries"].append(doc["snapshot"]["entries"][0])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             sources.parse_modeldial(json.dumps(doc))
+
+    def test_native_pareto_and_transferable_coverage_use_exact_efforts(self):
+        benchmark = sources.parse_modeldial(json.dumps(modeldial_document()))
+        catalog = modeldial.project_catalog(
+            "codex", [{"id": "gpt-6.2-sol", "efforts": ["low", "medium", "high", "max"]}])
+        comparison = modeldial.rank(benchmark, "codex", catalog, "daily")
+        self.assertEqual(comparison["issue"], "single_model")
+        self.assertEqual(comparison["selected"]["candidate_id"], "original-high")
+        self.assertEqual({r["candidate_id"] for r in comparison["cohorts"][0]["candidates"]},
+                         {"original-high", "original-medium"})
+        self.assertEqual(comparison["missing"],
+                         [{"model": "gpt-6.2-sol", "effort": "max", "reason": "unmeasured"}])
+        work = modeldial.rank(benchmark, "codex", catalog, "hard", "worker", {("gpt-6.2-sol", "high")})
+        self.assertEqual(work["selected"]["candidate_id"], "original-high")
+        agy = modeldial.project_catalog("antigravity", antigravity_models(
+            "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-low\tGemini 4 Neon (Low)"))
+        transfer = modeldial.rank(benchmark, "antigravity", agy, "daily")
+        self.assertEqual(transfer["measured_pairs"], 1)
+        self.assertEqual(transfer["issue"], "single_configuration")
+        self.assertIsNone(transfer["selected"])
+        option = transfer["cohorts"][0]["candidates"][0]
+        self.assertEqual(option["profile"]["model"], "gemini-4-neon-high")
+        self.assertFalse(option["native_evidence"])
+        self.assertIsNone(modeldial.rank(benchmark, "codex", [], "daily")["selected"])
 
     def test_desktop_rejects_wrong_agent_provisional_and_invalid_model_identity(self):
         rows = [cua_row("GPT-6.1 Terra", "medium", 70, 0.5, 60),
@@ -84,7 +128,7 @@ class BenchmarkSourceTests(unittest.TestCase):
 
     def test_failed_refresh_preserves_success_and_retries_without_overlapping(self):
         opener = Opener(json.dumps(modeldial_document()))
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CACHE_HOME": tmp, "XDG_STATE_HOME": tmp}):
             self.assertEqual(sources.sync("modeldial", opener=opener, now=1000)["status"], "updated")
             bad = Opener(error=urllib.error.URLError("private diagnostic"))
             self.assertEqual(sources.sync("modeldial", opener=bad, force=True, now=1100)["status"], "failed")
@@ -98,6 +142,8 @@ class BenchmarkSourceTests(unittest.TestCase):
                 self.assertEqual(sources.sync("modeldial", opener=opener, now=1400)["status"], "busy")
             self.assertEqual(sources.sync("modeldial", opener=opener, now=1400)["status"], "updated")
             self.assertEqual(Path(sources.cache_path("modeldial")).stat().st_mode & 0o777, 0o600)
+            archive, = Path(tmp, "agent-team", "modeldial").glob("*.json.gz")
+            self.assertEqual(gzip.decompress(archive.read_bytes()).decode(), opener.data)
 
 
 if __name__ == "__main__":

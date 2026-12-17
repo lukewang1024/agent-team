@@ -117,26 +117,24 @@ is not enabled by the scene launcher. `--check` validates model and effort
 against `traex debug models` without making an inference request.
 `--adjust quick` explicitly switches Single/the lead to Astra low.
 
-## Codex scenario recommendations
+## Model and reasoning recommendations
 
-Create Agent → Codex and the `agent-team` picker calculate model and thinking
-level recommendations using [ModelDial's Codex-local evaluations](https://modeldial.com/radar),
-[Terminal-Bench 4.1](https://www.tbench.ai/?version=4.1), and the
-[CUA-Speedrun desktop results](https://cuaspeedrun.com/results.html). Each
-scenario uses the relevant source, with exact model/effort matches. These
-benchmarks measure different tasks and are not pooled into an IQ score.
-ModelDial Public Radar data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
-our scenario calculations modify the data and are not endorsed by ModelDial.
-The publication batch and timestamp are included in `recommendations status`.
-The method, assumptions, role-specific coefficients, and limitations are in
-[model-recommendation-methodology.md](docs/model-recommendation-methodology.md).
-The recommendation status includes the full evidence snapshot and scoring
-trace. Missing sources or unsupported model/effort pairs are shown as
-unavailable. Codex defaults remain selectable. The background choice is only
-for bounded work with a checkable result; escalate ambiguous or failed work.
+Run `agent-team recommendations modeldial` to compare the measured models and
+reasoning levels advertised by Codex, Antigravity, Claude Code and TraeX.
+Workbench's Executor defaults shows the same evidence and can fill an exact
+Agent, model and reasoning level into a draft scene setting. Review and save
+the draft to adopt it.
+
+Codex's daily, hard and bounded background scenes use ModelDial's autonomous
+delivery cases. Desktop automation uses the separate CUA-Speedrun results.
+The recommendation status includes the source, publication, coverage and
+selection trace. Each comparison is limited to a shared measurement cohort.
+See the formulas, license and limits in the
+[recommendation methodology](docs/model-recommendation-methodology.md).
 
 ```sh
 agent-team recommendations status
+agent-team recommendations modeldial --cli antigravity --scene daily
 agent-team recommendations refresh
 agent-team start codex --recommendation <ID> --team --dry-run
 agent-team start codex --recommendation <ID> --team --tmux

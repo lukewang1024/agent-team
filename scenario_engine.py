@@ -20,7 +20,7 @@ def supported(row, catalog, allowed_pairs):
     return True
 
 
-def choose(rows, cost_weight, time_weight, close_points):
+def choose(rows, cost_weight, time_weight, close_points, limit=5):
     if not rows:
         return None
     # Scores and resources all belong to the same scene and source set.
@@ -47,10 +47,24 @@ def choose(rows, cost_weight, time_weight, close_points):
             "close_points": close_points, "decision_rule": "lowest_cost_within_fixed_utility_margin",
             "candidate_count": len(rows), "model_count": len({row["model"] for row in rows}),
             "highest_utility_pair": {"model": highest["model"], "effort": highest["effort"]},
-            "candidates": [dict(row, utility=round(utility(row), 3)) for row in ordered[:5]]}
+            "candidates": [dict(row, utility=round(utility(row), 3)) for row in ordered[:limit]]}
 
 
 def modeldial_rank(benchmark, profile, role, close_points, catalog=None, allowed_pairs=None):
+    import modeldial
+
+    if benchmark.get("format") == modeldial.FORMAT:
+        ranking = modeldial.rank(benchmark, "codex", modeldial.codex_catalog(catalog or {}),
+                                 profile["id"], role, allowed_pairs)
+        selected = ranking["selected"]
+        if not selected:
+            return None
+        cohort = next(group for group in ranking["cohorts"] if selected in group["candidates"])
+        return {**cohort, "scene": profile["id"], "label": profile["label"], "role": role,
+                "source": "modeldial", "source_url": modeldial.BOARD, "board": benchmark["board"],
+                "publication_key": benchmark["publication_key"], "quality_floor": ranking["quality_floor"],
+                "confidence": ranking["confidence"], "measured_pairs": ranking["measured_pairs"],
+                "advertised_pairs": ranking["advertised_pairs"]}
     axes = profile["axes"]
     rows = []
     for entry in benchmark.get("rows", []):
@@ -103,8 +117,15 @@ def desktop_rank(first, second, profile, role, close_points, catalog=None, allow
 
 def rank_scene(profile, sources, role, config, catalog=None, allowed_pairs=None):
     source = profile.get("worker_source", profile["source"]) if role == "worker" else profile["source"]
-    if source == "modeldial" and isinstance(sources.get("modeldial"), dict):
-        return modeldial_rank(sources["modeldial"], profile, role, config["modeldial_close_points"],
+    modeldial_evidence = sources.get("modeldial")
+    if source == "terminal_bench" and profile["id"] == "hard" and isinstance(modeldial_evidence, dict):
+        # Published v3 autonomous cases take precedence. Old snapshots retain
+        # their previous independent Terminal-Bench scene behavior.
+        import modeldial
+        if modeldial_evidence.get("format") == modeldial.FORMAT:
+            source = "modeldial"
+    if source == "modeldial" and isinstance(modeldial_evidence, dict):
+        return modeldial_rank(modeldial_evidence, profile, role, config["modeldial_close_points"],
                               catalog, allowed_pairs)
     if source == "cua" and isinstance(sources.get("cua_osworld"), dict) and isinstance(sources.get("cua_osworld2"), dict):
         return desktop_rank(sources["cua_osworld"], sources["cua_osworld2"], profile, role,

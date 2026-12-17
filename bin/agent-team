@@ -1079,12 +1079,95 @@ def source_evidence():
     return benchmarks, status
 
 
+def modeldial_review_path():
+    return recommendation_cache_path().with_name("modeldial-review.json")
+
+
+def modeldial_review():
+    module = extra_benchmarks_module()
+    cache = module.read_cache("modeldial") or {}
+    benchmark = cache.get("benchmark", {})
+    try:
+        review = read(modeldial_review_path())
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(review, dict) or review.get("format") != module.modeldial.FORMAT
+            or not isinstance(review.get("scenes"), dict)):
+        return None
+    stale = (cache.get("last_error") is not None or benchmark.get("sha256") != review.get("sha256")
+             or time.time() - review.get("catalog_checked_at", 0) > 36 * 3600)
+    return {**review, "stale": stale, "source_error": cache.get("last_error")}
+
+
+def review_modeldial():
+    module = extra_benchmarks_module()
+    cache = module.read_cache("modeldial") or {}
+    benchmark = cache.get("benchmark", {})
+    if benchmark.get("format") != module.modeldial.FORMAT:
+        return modeldial_review()
+    import modeldial_catalogs
+
+    import fcntl
+
+    checked_at = time.time()
+    catalogs = modeldial_catalogs.live_catalogs(environment({}))
+    review = module.modeldial.overview(benchmark, catalogs)
+    review["catalog_checked_at"] = checked_at
+    review["catalogs_checked"] = [cli for cli, catalog in catalogs.items() if catalog]
+    path = modeldial_review_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(str(path) + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = module.read_cache("modeldial") or {}
+        previous = modeldial_review()
+        if (current.get("benchmark", {}).get("sha256") == benchmark["sha256"]
+                and (not previous or previous["catalog_checked_at"] <= checked_at)):
+            write(path, review)
+    return modeldial_review()
+
+
+def modeldial_dispatch_catalog():
+    review = modeldial_review()
+    if not review:
+        return None
+    return {**{key: review.get(key) for key in ("batch", "source", "published_at", "stale")},
+            "scenes": {scene: [
+                {**{key: ranking[key] for key in ("cli", "issue", "quality_floor", "advertised_pairs",
+                                                "measured_pairs", "eligible_pairs", "eligible_models")},
+                 "options": [dict(group["candidates"][0], frontier_size=len(group["candidates"]))
+                             for group in ranking["cohorts"]],
+                 } for ranking in rankings] for scene, rankings in review["scenes"].items()}}
+
+
+def modeldial_command(argv):
+    parser = argparse.ArgumentParser(prog="agent-team recommendations modeldial")
+    parser.add_argument("--cli", choices=("codex", "antigravity", "claude", "traex"))
+    parser.add_argument("--scene", choices=("daily", "background", "hard"))
+    args = parser.parse_args(argv)
+    module = extra_benchmarks_module()
+    cache = module.read_cache("modeldial") or {}
+    if cache.get("benchmark", {}).get("format") != module.modeldial.FORMAT:
+        sync_extra_benchmarks(["modeldial"])
+    review = review_modeldial()
+    if not review:
+        fail("ModelDial has no verified publication snapshot; run recommendations refresh and retry")
+    scenes = review["scenes"]
+    if args.scene:
+        scenes = {args.scene: scenes[args.scene]}
+    if args.cli:
+        scenes = {scene: [ranking for ranking in rankings if ranking["cli"] == args.cli]
+                  for scene, rankings in scenes.items()}
+    print(json.dumps({**review, "scenes": scenes}, ensure_ascii=False, indent=2))
+
+
 def sync_all_benchmarks(force=False):
     import concurrent.futures
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
         terminal = pool.submit(sync_terminal_bench, force=force)
         extra = pool.submit(sync_extra_benchmarks, force=force)
         results = {"terminal_bench": terminal.result(), **extra.result()}
+    if results.get("modeldial", {}).get("status") == "updated":
+        review_modeldial()
     states = [value.get("status") for value in results.values()]
     state = ("failed" if all(value == "failed" for value in states) else
              "partial" if "failed" in states else "updated" if "updated" in states else
@@ -1306,6 +1389,8 @@ def recommendation_settings(recommendation_id=None, team=False, cache=None):
 
 
 def recommendation_command(argv):
+    if argv and argv[0] == "modeldial":
+        return modeldial_command(argv[1:])
     parser = argparse.ArgumentParser(prog="agent-team recommendations")
     parser.add_argument("action", choices=("status", "refresh", "prepare", "sync", "schedule"))
     parser.add_argument("schedule_action", nargs="?", choices=("enable", "disable", "status"))
@@ -1345,7 +1430,9 @@ def recommendation_command(argv):
         return
     cache = prepare_recommendations(fetch_if_missing=False)
     # Historical generations are used only to resolve existing menu choices.
-    print(json.dumps({key: value for key, value in cache.items() if key != "history"}, ensure_ascii=False, indent=2))
+    result = {key: value for key, value in cache.items() if key != "history"}
+    result["modelDial"] = modeldial_dispatch_catalog()
+    print(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 SCENE_LABELS = {"daily": "日常开发", "hard": "复杂攻坚", "batch": "批量执行"}
@@ -1570,7 +1657,8 @@ def compact_codex_model_catalog(catalog):
     """Retain only model metadata needed by launch and worker policy."""
     result = {}
     for model, metadata in catalog.items():
-        if not isinstance(model, str) or not isinstance(metadata, dict):
+        if (not isinstance(model, str) or not isinstance(metadata, dict)
+                or metadata.get("visibility") not in (None, "list") or metadata.get("hidden") is True):
             continue
         entry = {}
         levels = metadata.get("supported_reasoning_levels")
@@ -2714,7 +2802,8 @@ def dispatch_command(argv):
     args = parser.parse_args(argv)
     if args.action == "capabilities":
         value = {"version": 1, "roles": DISPATCH_ROLES, "tiers": DISPATCH_TIERS,
-                 "clis": DISPATCH_CLIS, "scenes": scenario_profiles()["scenes"]}
+                 "clis": DISPATCH_CLIS, "scenes": scenario_profiles()["scenes"],
+                 "modelDial": modeldial_dispatch_catalog()}
     else:
         if not args.request or len(args.request.encode()) > 32_768:
             fail("Supply a dispatch request of up to 32 KiB")
@@ -3524,6 +3613,7 @@ def main():
     if argv[0] in ("-h", "--help"):
         print("Usage: agent-team [--tmux]  # choose a coding agent interactively\n"
               "       agent-team recommendations <status|refresh|prepare|sync|schedule>\n"
+              "       agent-team recommendations modeldial [--cli CLI] [--scene SCENE]\n"
               "       agent-team benchmarks <status|refresh>\n"
               "       agent-team <traex|opencode|claude> [--team-budget] [--tmux] [CLI args]\n"
               "       agent-team start <codex|traex|claude|opencode> [--recommendation ID] [--scene SCENE] [--team] [--tmux] [--speed fast|ultrafast | --fast | --no-fast] [--yolo|--no-yolo] [CLI args]\n"
