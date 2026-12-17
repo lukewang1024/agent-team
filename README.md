@@ -339,3 +339,41 @@ that directory with the CLI's normal writable-root configuration when needed.
 
 See [the regression report](docs/validation-2026-09-21.md) for the distinction
 between automated checks and live acceptance evidence.
+
+### Workbench Executor defaults
+
+A Workbench Owner can edit Executor defaults from the direction menu or
+through `agent-team direction executor-defaults show`, `set` and `clear`.
+Use `agent-team direction spawn-window Review --scene security-review` to
+request a scene. Omitting the scene uses the direction default. Workbench
+checks permissions, live CLI capabilities and delivery on the execution node.
+
+Agent Team resolves a one-time choice, the direction's matching scene, the
+direction's default, and its global default in that order. Role settings
+specialize the shared settings for `executor` and `subdirection`. Within
+each shared or role scope, optional `tiers` specialize the Luna, Terra and Sol
+profiles. Put a global policy under `workbench_dispatch` in
+`$XDG_CONFIG_HOME/agent-team/config.json`. Unconfigured global tiers keep the
+existing approved Workbench settings.
+
+```json
+{
+  "workbench_dispatch": {
+    "scenes": {
+      "security-review": {
+        "default": { "cli": "codex", "model": "gpt-6.2-sol", "effort": "max", "speed": "standard" }
+      }
+    },
+    "roles": {
+      "subdirection": {
+        "default": { "cli": "traex", "preset": "daily" }
+      }
+    }
+  }
+}
+```
+
+A profile can reference a provider `preset` or a cached Codex
+`recommendation` ID. Agent Team uses the existing scene and recommendation
+settings. The dispatch resolver sends the selected profile and its source to
+Workbench for verification on the target machine.

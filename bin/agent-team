@@ -2528,6 +2528,197 @@ def direction_pane_control(identity, argv):
         return control(argv, direction_actor=identity)
 
 
+DISPATCH_TIERS = ("luna", "terra", "sol")
+DISPATCH_ROLES = ("executor", "subdirection")
+DISPATCH_CLIS = (*TOOLS, "antigravity", "pi", "dsh")
+
+
+def dispatch_scene(value):
+    if (not isinstance(value, str)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", value)):
+        fail("Enter an Executor scene ID using 1–40 lowercase letters, digits, hyphens or underscores")
+    return value
+
+
+def dispatch_profile(value, cli_optional=False):
+    keys = {"cli", "model", "effort", "speed", "recommendation", "preset"}
+    if not isinstance(value, dict) or not value.keys() <= keys:
+        fail("Invalid Executor profile")
+    result = {}
+    for key, setting in value.items():
+        if setting in (None, ""):
+            continue
+        if not isinstance(setting, str):
+            fail("Executor profile fields must be strings")
+        if key == "model":
+            if not re.fullmatch(r"[a-zA-Z0-9._/+:@-]{1,128}", setting.removesuffix("[1m]")) or setting.startswith("-"):
+                fail("Enter a valid Executor model identifier")
+        elif not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}", setting):
+            fail("Invalid Executor " + key)
+        result[key] = setting
+    if (not cli_optional or "cli" in result) and result.get("cli") not in DISPATCH_CLIS:
+        fail("Choose a native Executor CLI")
+    if ("speed" in result and result["speed"] not in ("standard", "fast", "ultrafast", "flex")
+            or "speed" in result and result.get("cli", "codex") != "codex"):
+        fail("Only Codex supports Executor speed settings")
+    if "recommendation" in result and "preset" in result:
+        fail("Choose one recommendation or provider preset")
+    return result
+
+
+def dispatch_scope(value, allowed):
+    if not isinstance(value, dict) or not value.keys() <= allowed:
+        fail("Invalid Executor defaults")
+    result = {}
+    if "default" in value:
+        result["default"] = dispatch_profile(value["default"])
+    if "tiers" in value:
+        tiers = value["tiers"]
+        if not isinstance(tiers, dict) or not tiers.keys() <= set(DISPATCH_TIERS):
+            fail("Choose a valid Executor tier")
+        result["tiers"] = {tier: dispatch_profile(profile, cli_optional=True)
+                           for tier, profile in tiers.items()}
+    if "scenes" in value:
+        scenes = value["scenes"]
+        if not isinstance(scenes, dict) or len(scenes) > 25:
+            fail("Configure at most 25 scenes per Executor role")
+        result["scenes"] = {dispatch_scene(scene): dispatch_scope(block, {"default", "tiers"})
+                            for scene, block in scenes.items()}
+    if "roles" in value:
+        roles = value["roles"]
+        if not isinstance(roles, dict) or not roles.keys() <= set(DISPATCH_ROLES):
+            fail("Choose an Executor or subdirection role")
+        result["roles"] = {role: dispatch_scope(block, {"default", "tiers", "scenes"})
+                           for role, block in roles.items()}
+    return result
+
+
+def dispatch_defaults(value):
+    if value is None:
+        return {}
+    if isinstance(value, dict) and "cli" in value:
+        # Preserve the earlier flat CLI/model/tier representation.
+        value = {"default": {key: item for key, item in value.items() if key != "tiers"},
+                 "tiers": value.get("tiers", {})}
+    return dispatch_scope(value, {"default", "tiers", "scenes", "roles"})
+
+
+def dispatch_merge(base, override):
+    if override.get("cli", base.get("cli")) != base.get("cli"):
+        base = {}
+    if "recommendation" in override or "preset" in override:
+        base = {key: value for key, value in base.items() if key not in ("model", "effort")}
+    if any(key in override for key in ("model", "recommendation", "preset")):
+        base = {key: value for key, value in base.items() if key not in ("recommendation", "preset")}
+    return {**base, **override}
+
+
+def dispatch_layers(scope, role, scene, tier):
+    role_scope = scope.get("roles", {}).get(role, {})
+    default = {}
+    scenario = {}
+    for block in (scope, role_scope):
+        default = dispatch_merge(default, block.get("default", {}))
+        default = dispatch_merge(default, block.get("tiers", {}).get(tier, {}))
+        if scene is not None:
+            selected = block.get("scenes", {}).get(scene, {})
+            scenario = dispatch_merge(scenario, selected.get("default", {}))
+            scenario = dispatch_merge(scenario, selected.get("tiers", {}).get(tier, {}))
+    return default, scenario
+
+
+def expand_dispatch_profile(value):
+    cli = value.get("cli")
+    if cli not in DISPATCH_CLIS:
+        fail("The selected defaults need an Executor CLI")
+    inherited = {}
+    if "recommendation" in value:
+        if cli != "codex":
+            fail("Benchmark recommendations apply to Codex profiles")
+        inherited = recommendation_settings(value["recommendation"])
+    elif "preset" in value:
+        if cli not in ("traex", "claude", "opencode"):
+            fail("This CLI has no Agent Team provider scenes")
+        inherited = scene_settings(value["preset"], tool=cli)
+    return dispatch_profile({
+        "cli": cli,
+        "model": value.get("model", inherited.get("model", "")),
+        "effort": value.get("effort", inherited.get("effort", "")),
+        "speed": value.get("speed", "fast" if inherited.get("fast") else "standard") if cli == "codex" else value.get("speed", ""),
+    })
+
+
+def dispatch_resolve(request):
+    direction = request.get("direction")
+    if not isinstance(direction, str) or str(uuid.UUID(direction)) != direction:
+        fail("Choose a verified direction UUID")
+    tier, role, scene = request.get("tier"), request.get("role"), request.get("scene")
+    if tier not in DISPATCH_TIERS or role not in DISPATCH_ROLES:
+        fail("Choose the Executor role and task tier")
+    if scene is not None:
+        dispatch_scene(scene)
+    explicit = request.get("override")
+    # Validate a one-time choice independently of any inherited provider.
+    if explicit is not None:
+        explicit = expand_dispatch_profile(dispatch_profile(explicit))
+    fallback = request.get("legacy")
+    legacy = dispatch_profile(fallback) if fallback is not None else {"cli": "codex"}
+    personal_path = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "agent-team/config.json"
+    using_legacy = False
+    try:
+        personal = read(personal_path) if personal_path.exists() else {}
+        if not isinstance(personal, dict):
+            fail("Agent Team configuration must be a JSON object")
+        global_policy = dispatch_defaults(personal.get("workbench_dispatch"))
+        direction_policy = dispatch_defaults(request.get("defaults"))
+        global_default, global_scene = dispatch_layers(global_policy, role, scene, tier)
+        default, scenario = dispatch_layers(direction_policy, role, scene, tier)
+        global_profile = dispatch_merge(legacy, global_default)
+        if scenario:
+            source = "direction-scene"
+            inherited = dispatch_merge(dispatch_merge(global_profile, default), scenario)
+        elif default:
+            source = "direction"
+            inherited = dispatch_merge(global_profile, default)
+        else:
+            source = "global"
+            inherited = dispatch_merge(global_profile, global_scene)
+            if scene and not global_scene and not global_default and inherited["cli"] == "codex":
+                scenes = scenario_profiles()["scenes"]
+                if any(profile["id"] == scene for profile in scenes):
+                    item = next((item for item in recommendation_items(read_recommendation_cache())
+                                 if item.get("source_key") == scene), None)
+                    if item is None:
+                        fail("The selected scene has no current benchmark recommendation; choose another scene or an explicit profile")
+                    inherited = {"cli": "codex", "recommendation": item["id"]}
+        recommended = expand_dispatch_profile(inherited)
+        using_legacy = not (global_default or global_scene or default or scenario or scene) and fallback is not None
+    except (OSError, RuntimeError, ValueError, KeyError):
+        if explicit is None:
+            raise
+        recommended = explicit
+    return {"version": 1, "direction": direction, "role": role, "scene": scene,
+            "source": "explicit" if explicit is not None else source, "legacy": using_legacy,
+            "recommended": recommended, "selected": explicit if explicit is not None else recommended}
+
+
+def dispatch_command(argv):
+    parser = argparse.ArgumentParser(prog="agent-team dispatch")
+    parser.add_argument("action", choices=("capabilities", "validate", "resolve"))
+    parser.add_argument("--request")
+    args = parser.parse_args(argv)
+    if args.action == "capabilities":
+        value = {"version": 1, "roles": DISPATCH_ROLES, "tiers": DISPATCH_TIERS,
+                 "clis": DISPATCH_CLIS, "scenes": scenario_profiles()["scenes"]}
+    else:
+        if not args.request or len(args.request.encode()) > 32_768:
+            fail("Supply a dispatch request of up to 32 KiB")
+        request = json.loads(args.request)
+        value = ({"version": 1, "defaults": dispatch_defaults(request)}
+                 if args.action == "validate" else dispatch_resolve(request))
+    print(json.dumps(value, ensure_ascii=False))
+
+
 def direction_command(argv):
     parser = argparse.ArgumentParser(prog="agent-team direction")
     subs = parser.add_subparsers(dest="action", required=True)
@@ -2539,6 +2730,9 @@ def direction_command(argv):
     spawn.add_argument("name")
     spawn.add_argument("--file", type=Path, help="Optional UTF-8 initial assignment")
     spawn.add_argument("--session", help="Explicitly name your own managed Workbench direction")
+    spawn.add_argument("--scene", type=dispatch_scene, help="Executor scenario for this launch")
+    defaults = subs.add_parser("executor-defaults", help="Manage the verified Owner's Workbench Executor defaults")
+    defaults.add_argument("arguments", nargs=argparse.REMAINDER)
     assign = subs.add_parser("assign", help="Send an assignment from the direction owner to a window subagent")
     assign.add_argument("--pane", required=True)
     assign.add_argument("--file", type=Path, required=True)
@@ -2557,6 +2751,8 @@ def direction_command(argv):
     args = parser.parse_args(argv)
     if args.action == "create":
         result = workbench_direction("create", "--name", args.name)
+    elif args.action == "executor-defaults":
+        result = workbench_direction("executor-defaults", *args.arguments)
     elif args.action == "status":
         session = args.session
         if not session:
@@ -2576,6 +2772,8 @@ def direction_command(argv):
             fail("Only the main direction owner may start or assign work to window subagents")
         if args.action == "spawn-window":
             options = ("--session", args.session) if args.session else ()
+            if args.scene:
+                options += ("--scene", args.scene)
             if args.file:
                 options += ("--message", args.file.read_text(encoding="utf-8"))
             result = workbench_direction("spawn", "--owner", "--name", args.name, *options)
@@ -3218,6 +3416,8 @@ def main():
     global CODEX_RADAR_MENU_CACHE, CODEX_RADAR_RUNTIME
     CODEX_RADAR_RUNTIME = True
     argv = sys.argv[1:]
+    if argv and argv[0] == "dispatch":
+        return dispatch_command(argv[1:])
     if argv and argv[0] == "direction":
         return direction_command(argv[1:])
     if argv and argv[0] == "recommendations":
