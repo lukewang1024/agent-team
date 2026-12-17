@@ -1186,8 +1186,13 @@ def calculate_scenario_recommendations(sources, catalog, source_status=None):
                    and row["effort"] in policy["thinking_levels"]}
     terminal_profiles = {"lead": terminal_bench_module().PROFILES,
                          "worker": terminal_bench_module().WORKER_PROFILES}
+    # Translations in the dispatch catalog do not change recommendation IDs.
+    scoring_profiles = {**profiles, "scenes": [
+        {key: value for key, value in profile.items() if key != "label_en"}
+        for profile in profiles["scenes"]
+    ]}
     fingerprint = hashlib.sha256(json.dumps({"method": RECOMMENDATION_METHOD, "sources": sources,
-                                             "catalog": catalog, "policy": policy, "profiles": profiles,
+                                             "catalog": catalog, "policy": policy, "profiles": scoring_profiles,
                                              "terminal_profiles": terminal_profiles},
                                             sort_keys=True).encode()).hexdigest()[:12]
     items, unavailable = [], []

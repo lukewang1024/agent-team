@@ -104,6 +104,18 @@ class ScenarioEngineTests(unittest.TestCase):
         self.assertNotIn("computer", {x["source_key"] for x in snapshot["recommendations"]["items"]})
         self.assertIn("computer", {x["key"] for x in snapshot["unavailable_scenes"]})
 
+    def test_dispatch_catalog_translation_preserves_existing_recommendation_ids(self):
+        profiles = TEAM.scenario_profiles()
+        self.assertTrue(all(profile["label_en"] for profile in profiles["scenes"]))
+        translated = TEAM.calculate_scenario_recommendations(inputs(), {})
+        previous = {**profiles, "scenes": [
+            {key: value for key, value in scene.items() if key != "label_en"} for scene in profiles["scenes"]
+        ]}
+        with patch.object(TEAM, "scenario_profiles", return_value=previous):
+            original = TEAM.calculate_scenario_recommendations(inputs(), {})
+        self.assertEqual(translated["snapshot_id"], original["snapshot_id"])
+        self.assertEqual(translated["recommendations"], original["recommendations"])
+
     def test_catalog_filters_exact_model_and_effort_before_recommendation(self):
         catalog = {"gpt-6.2-sol": {"supported_reasoning_levels": [{"effort": "medium"}]}}
         snapshot = TEAM.calculate_scenario_recommendations(inputs(), catalog)
