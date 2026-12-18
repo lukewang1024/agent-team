@@ -2,16 +2,19 @@
 
 import math
 
-def choose(rows, cost_weight, time_weight, close_points, limit=5):
-    if not rows:
-        return None
-    # Scores and resources all belong to the same scene and source set.
-    frontier = [a for a in rows if not any(
+def pareto_frontier(rows):
+    return [a for a in rows if not any(
         b["quality"] >= a["quality"] and b["cost_proxy"] <= a["cost_proxy"]
         and b["minutes_proxy"] <= a["minutes_proxy"]
         and (b["quality"] > a["quality"] or b["cost_proxy"] < a["cost_proxy"]
              or b["minutes_proxy"] < a["minutes_proxy"])
         for b in rows if b is not a)]
+
+
+def choose(rows, cost_weight, time_weight, close_points, limit=5):
+    if not rows:
+        return None
+    frontier = pareto_frontier(rows)
 
     def utility(row):
         return (row["quality"] - cost_weight * math.log2(row["cost_proxy"])

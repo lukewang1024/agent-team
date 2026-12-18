@@ -11,9 +11,11 @@ import scenario_engine
 SOURCE = "https://modeldial.com/data/overview.json"
 BOARD = "https://modeldial.com/en/leaderboard/intelligence"
 LICENSE = "https://creativecommons.org/licenses/by/4.0/"
-FORMAT = "overview-mainline-v1"
+FORMAT = "overview-mainline-v2"
 CLOSURE_POLICY = "mainline-closure-c2-c3-50-50-v1"
 NATIVE_CONNECTION = {"codex": "codex-local", "claude": "Claude"}
+WORKBENCH_PROFILES = {"codex", "claude", "traex", "antigravity"}
+MODEL_FAMILIES = ("deepseek", "gemini")
 MODEL = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._/+:@-]{0,127}")
 EFFORT = re.compile(r"[a-z][a-z0-9_-]{0,23}")
 SCENES = {
@@ -37,10 +39,15 @@ UNMEASURED_SCENES = {
 def canonical_model(model):
     """Normalize casing and documented publisher prefixes, without guessing variants."""
     value = model.lower()
-    for prefix in ("google/gemini-", "anthropic/claude-"):
+    for prefix in ("google/gemini-", "google-vertex/gemini-", "deepseek/deepseek-", "anthropic/claude-"):
         if value.startswith(prefix):
             return value.split("/", 1)[1]
     return value
+
+
+def model_family(model):
+    leaf = model.lower().rsplit("/", 1)[-1]
+    return next((family for family in MODEL_FAMILIES if leaf.startswith(family + "-")), None)
 
 
 def pair(record):
@@ -106,9 +113,11 @@ def closure_observation(item, evaluation, metric, board):
             or not math.isclose(closure["estimated_api_cost_usd"], measured["cost_usd"],
                                 rel_tol=0, abs_tol=0.0000005)):
         return None, "cost_or_time_coverage_incomplete"
+    insights = evaluation.get("insights") or {}
     return {
         **measured,
-        "quality": score,
+        "quality": score, "pricing_snapshot_id": insights.get("pricing_snapshot_id"),
+        "flags": insights.get("flags") or [],
         "case_scores": case_scores, "cycle_id": evaluation["cycle_id"],
         "cohort": [board, evaluation["contract_sha256"], evaluation["policy_id"],
                    evaluation["profile_id"], CLOSURE_POLICY, item["connection_id"],
@@ -135,7 +144,9 @@ def parse(raw):
             or not all(isinstance(value, str) and value for value in (board, published, batch, revision))):
         raise ValueError("ModelDial overview format changed")
     evaluations = indexed(autonomous["rows"])
-    products = {row.get("product_id") for row in data.get("productEvaluations", [])}
+    display_models = data.get("displayNames") or {}
+    display_efforts = data.get("effortDisplayNames") or {}
+    products = {row.get("evaluation_id") or row.get("product_id") for row in data.get("productEvaluations", [])}
     rows = []
     for identifier, item in indexed(snapshot["entries"]).items():
         model, effort, connection = (item.get(key) for key in
@@ -146,7 +157,7 @@ def parse(raw):
             raise ValueError("ModelDial model or effort identity changed")
         axes = {axis: {"quality": item.get(axis + "_score"), **resource(metric)}
                 for axis, metric in metrics.get(identifier, {}).items()}
-        eligible = item.get("score_policy") == "five-axis" and model not in products
+        eligible = item.get("score_policy") == "five-axis" and identifier not in products and model not in products
         if not eligible:
             observation, issue = None, "product_or_non_coding_evaluation"
         else:
@@ -154,6 +165,8 @@ def parse(raw):
                 item, evaluations.get(identifier), metrics.get(identifier, {}).get("mainline_closure", {}), board)
         rows.append({
             "candidate_id": identifier, "model": model, "effort": effort, "connection": connection,
+            "label": display_models.get(model) or model,
+            "display_effort": (display_efforts.get(model) or {}).get(effort) or effort,
             "hidden": model in hidden or identifier in hidden, "axes": axes,
             "scores": {axis: item.get(axis + "_score") for axis in
                        ("overall", "backend", "frontend", "knowledge", "aesthetic",
@@ -187,7 +200,9 @@ def native_evidence(cli, connection):
 
 def rank(benchmark, cli, catalog, scene, role="lead", allowed=None):
     settings = SCENES[scene]
-    advertised = {(row["model"], row["effort"]): row for row in catalog}
+    advertised = defaultdict(list)
+    for option in catalog:
+        advertised[(option["model"], option["effort"])].append(option)
     measured = defaultdict(list)
     seen = set()
     for row in benchmark.get("rows", []):
@@ -204,12 +219,13 @@ def rank(benchmark, cli, catalog, scene, role="lead", allowed=None):
         # Multiple source observations cannot become multiple options for one
         # advertised pair or be cherry-picked by their measured performance.
         records = native or records
-        if len(records) != 1:
+        if len(records) != 1 or len(advertised[key]) != 1:
             ambiguous.append({"model": key[0], "effort": key[1],
-                              "observations": sorted(row["candidate_id"] for row in records)})
+                              "observations": sorted(row["candidate_id"] for row in records),
+                              "launch_models": sorted(row["profile"]["model"] for row in advertised[key])})
             continue
         row = records[0]
-        profile = advertised[key]["profile"]
+        profile = advertised[key][0]["profile"]
         if allowed is not None and (profile["model"], profile["effort"]) not in allowed:
             continue
         observation = row["observation"]
@@ -220,15 +236,23 @@ def rank(benchmark, cli, catalog, scene, role="lead", allowed=None):
             "minutes_proxy": observation["minutes"], "cost_coverage": observation["cost_coverage"],
             "result_id": observation["result_id"], "case_scores": observation["case_scores"],
             "cycle_id": observation["cycle_id"], "native_evidence": bool(native),
+            "selectable": cli in WORKBENCH_PROFILES,
         }
+        if model_family(row["model"]):
+            option["execution_flags"] = observation.get("flags", [])
         if option["quality"] < settings["floor"]:
             rejected.append(option)
         else:
-            groups[tuple(observation["cohort"])].append(option)
+            # Preserve the native routing cohorts. External family evidence
+            # also has to share a reference price table.
+            basis = tuple(observation["cohort"])
+            price_table = observation.get("pricing_snapshot_id") if not native and model_family(row["model"]) else None
+            groups[(*basis, price_table or "")].append(option)
     cohorts = []
     for basis, options in sorted(groups.items()):
         result = scenario_engine.choose(options, *settings[role], 1.0, limit=len(options))
-        result.update(cohort=basis, connection=basis[-2], cost_coverage=basis[-1])
+        result.update(cohort=basis[:-1], connection=basis[-3], cost_coverage=basis[-2],
+                      pricing_snapshot_id=basis[-1] or None)
         cohorts.append(result)
     peers = sum(group["candidate_count"] for group in cohorts)
     models = len({option["model"] for options in groups.values() for option in options})
@@ -279,7 +303,8 @@ def project_catalog(cli, models):
             profile = {"cli": cli, "model": selected, "effort": effort}
             if cli == "codex":
                 profile["speed"] = "standard"
-            rows.setdefault((model, effort), {"model": model, "effort": effort, "profile": profile})
+            rows.setdefault((model, effort, selected),
+                            {"model": model, "effort": effort, "id": launch_id, "profile": profile})
     return list(rows.values())
 
 
@@ -290,15 +315,80 @@ def codex_catalog(models):
     ])
 
 
-def overview(benchmark, catalogs):
+def family_coverage(benchmark, runtime_catalogs, family):
+    rows = [row for row in benchmark["rows"] if model_family(row["model"]) == family]
+    by_pair, by_display, groups = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in rows:
+        key = pair(row)
+        by_pair[key].append(row)
+        if row["hidden"]:
+            continue
+        if row["display_effort"] != row["effort"] and row["observation"]:
+            by_display[(key[0], row["display_effort"])].append(row)
+        if (obs := row["observation"]):
+            # This audit compares published family points only. Separate reference
+            # price tables as well as connection and accounting scope.
+            group = (*obs["cohort"], obs.get("pricing_snapshot_id"))
+            groups[group].append({"candidate_id": row["candidate_id"], "quality": obs["quality"],
+                                  "cost_proxy": obs["cost_usd"], "minutes_proxy": obs["minutes"]})
+    frontier = {point["candidate_id"] for options in groups.values()
+                for point in scenario_engine.pareto_frontier(options)}
+    cohort_sizes = {point["candidate_id"]: len(options) for options in groups.values() for point in options}
+    published = []
+    for row in rows:
+        obs = row["observation"]
+        published.append({
+            **{key: row[key] for key in ("candidate_id", "model", "label", "effort", "display_effort",
+                                        "connection", "hidden", "issue")},
+            "reported_quality": row["scores"]["mainline_closure"],
+            "measurement": obs,
+            "on_frontier": row["candidate_id"] in frontier if obs and not row["hidden"] else None,
+            "cohort_size": cohort_sizes.get(row["candidate_id"]),
+        })
+
+    catalogs = []
+    for cli, catalog in runtime_catalogs.items():
+        models = {}
+        for row in catalog["models_only"]:
+            if model_family(row["model"]) == family:
+                models[row["id"]] = {"id": row["id"], "efforts": []}
+        for advertised in catalog["pairs"]:
+            key = (advertised["model"], advertised["effort"])
+            if model_family(key[0]) != family:
+                continue
+            exact = by_pair.get(key, [])
+            measured = [row for row in exact if row["observation"] and not row["hidden"]]
+            shown = by_display.get(key, []) if not exact else []
+            coverage = ("measured" if measured else "incomplete" if exact
+                        else "display_alias_only" if shown else "unmeasured")
+            launch_id = advertised["profile"]["model"]
+            # AGY variants belong to one actual model even when each launch ID
+            # carries its own effort. Keep the exact launch ID with each effort.
+            model_id = advertised.get("id", launch_id)
+            model = models.setdefault(model_id, {"id": model_id, "efforts": []})
+            model["efforts"].append({
+                "effort": key[1], "launch_id": launch_id, "coverage": coverage,
+                "references": [
+                    {"candidate_id": row["candidate_id"], "connection": row["connection"],
+                     "recorded_effort": row["effort"], "external": not native_evidence(cli, row["connection"])}
+                    for row in measured or exact or shown
+                ],
+            })
+        catalogs.append({"cli": cli, "status": catalog["status"], "models": list(models.values())})
+    return {"published": published, "catalogs": catalogs}
+
+
+def overview(benchmark, runtime_catalogs):
     return {
         "format": FORMAT, "source": BOARD, "license": LICENSE, "modified": True,
         "batch": benchmark["board"], "published_at": benchmark["published_at"],
         "autonomous_revision": benchmark["autonomous_revision"], "sha256": benchmark["sha256"],
         "coverage": public_coverage(benchmark),
+        "families": {name: family_coverage(benchmark, runtime_catalogs, name) for name in MODEL_FAMILIES},
         "unavailable_scenes": UNMEASURED_SCENES,
         "scenes": {
-            **{scene: [rank(benchmark, cli, catalog, scene) for cli, catalog in catalogs.items()]
+            **{scene: [rank(benchmark, cli, catalog["pairs"], scene) for cli, catalog in runtime_catalogs.items()
+                       if catalog["status"] in ("catalog_verified", "catalog_unavailable")]
                for scene in SCENES},
             **{scene: [] for scene in UNMEASURED_SCENES},
         },

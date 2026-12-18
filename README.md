@@ -125,6 +125,10 @@ Workbench's Executor defaults shows the same evidence and can fill an exact
 Agent, model and reasoning level into a draft scene setting. Review and save
 the draft to adopt it.
 
+Use `--family deepseek` or `--family gemini` to focus the coverage audit. It
+includes exact and missing levels, external connections, and models advertised
+by OpenCode and Pi. The execution node verifies the chosen launch profile.
+
 All automatic scenes use ModelDial. Daily development, hard engineering and
 bounded background work use the autonomous delivery cases. Desktop automation
 shows insufficient evidence because the publication lacks comparable desktop
@@ -137,6 +141,7 @@ See the formulas, license and limits in the
 ```sh
 agent-team recommendations status
 agent-team recommendations modeldial --cli antigravity --scene daily
+agent-team recommendations modeldial --family deepseek --cli traex --scene background
 agent-team recommendations modeldial --scene computer
 agent-team recommendations refresh
 agent-team start codex --recommendation <ID> --team --dry-run

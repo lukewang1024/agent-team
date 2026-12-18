@@ -115,7 +115,7 @@ SOURCES = {
 def cache_path(name):
     if name not in SOURCES:
         raise ValueError("Unknown benchmark source")
-    filename = "modeldial-overview-v1.json" if name == "modeldial" else name + ".json"
+    filename = "modeldial-overview-v2.json" if name == "modeldial" else name + ".json"
     return Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "agent-team" / filename
 
 

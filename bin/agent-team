@@ -1095,7 +1095,7 @@ def review_modeldial():
     catalogs = modeldial_catalogs.live_catalogs(environment({}))
     review = module.modeldial.overview(benchmark, catalogs)
     review["catalog_checked_at"] = checked_at
-    review["catalogs_checked"] = [cli for cli, catalog in catalogs.items() if catalog]
+    review["catalogs_checked"] = [cli for cli, catalog in catalogs.items() if catalog["status"] == "catalog_verified"]
     path = modeldial_review_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + ".lock", "a") as lock:
@@ -1114,22 +1114,37 @@ def modeldial_dispatch_catalog():
     unavailable = {"unavailable_scenes": modeldial.UNMEASURED_SCENES}
     if not review:
         return {"source": modeldial.BOARD, "stale": True, "scenes": {}, **unavailable}
+    families = {}
+    for name, coverage in review.get("families", {}).items():
+        families[name] = {"catalogs": coverage["catalogs"], "published": [
+            {**{key: row[key] for key in ("model", "label", "effort", "display_effort", "connection", "hidden",
+                                         "issue", "on_frontier", "cohort_size")},
+             "quality": (row["measurement"] or {}).get("quality", row["reported_quality"]),
+             "cost_usd": (row["measurement"] or {}).get("cost_usd"),
+             "minutes": (row["measurement"] or {}).get("minutes"),
+             "cost_coverage": (row["measurement"] or {}).get("cost_coverage"),
+             "execution_flags": (row["measurement"] or {}).get("flags", []),
+             } for row in coverage["published"]]}
     return {**unavailable, **{key: review.get(key) for key in ("batch", "source", "published_at", "stale")},
+            "families": families,
             "scenes": {scene: [
                 {**{key: ranking[key] for key in ("cli", "issue", "quality_floor", "advertised_pairs",
                                                 "measured_pairs", "eligible_pairs", "eligible_models")},
-                 "options": [dict(group["candidates"][0], frontier_size=len(group["candidates"]))
-                             for group in ranking["cohorts"]],
+                 "options": [row
+                             for group in ranking["cohorts"] for index, row in enumerate(group["candidates"])
+                             if index == 0 or modeldial.model_family(row["model"])],
+                 "below_floor": [row for row in ranking["below_floor"] if modeldial.model_family(row["model"])],
                  } for ranking in rankings] for scene, rankings in review["scenes"].items()
                        if scene not in modeldial.UNMEASURED_SCENES}}
 
 
 def modeldial_command(argv):
     parser = argparse.ArgumentParser(prog="agent-team recommendations modeldial")
-    parser.add_argument("--cli", choices=("codex", "antigravity", "claude", "traex"))
+    parser.add_argument("--cli", choices=("codex", "antigravity", "claude", "traex", "opencode", "pi", "dsh", "gemini"))
     module = extra_benchmarks_module()
     modeldial = module.modeldial
     parser.add_argument("--scene", choices=(*modeldial.SCENES, *modeldial.UNMEASURED_SCENES))
+    parser.add_argument("--family", choices=modeldial.MODEL_FAMILIES, help="filter the family coverage audit")
     args = parser.parse_args(argv)
     cache = module.read_cache("modeldial") or {}
     if cache.get("benchmark", {}).get("format") != modeldial.FORMAT:
@@ -1140,13 +1155,19 @@ def modeldial_command(argv):
     result = review or {"source": modeldial.BOARD, "stale": True, "scenes": {}}
     scenes = {**result["scenes"], **{scene: [] for scene in modeldial.UNMEASURED_SCENES}}
     unavailable = modeldial.UNMEASURED_SCENES
+    families = result.get("families", {})
+    if args.family:
+        families = {name: coverage for name, coverage in families.items() if name == args.family}
     if args.scene:
         scenes = {args.scene: scenes[args.scene]}
         unavailable = {scene: status for scene, status in unavailable.items() if scene == args.scene}
     if args.cli:
         scenes = {scene: [ranking for ranking in rankings if ranking["cli"] == args.cli]
                   for scene, rankings in scenes.items()}
-    print(json.dumps({**result, "scenes": scenes, "unavailable_scenes": unavailable},
+        families = {name: {**coverage, "catalogs": [record for record in coverage["catalogs"]
+                                                   if record["cli"] == args.cli]}
+                    for name, coverage in families.items()}
+    print(json.dumps({**result, "scenes": scenes, "families": families, "unavailable_scenes": unavailable},
                      ensure_ascii=False, indent=2))
 
 
@@ -3600,7 +3621,7 @@ def main():
     if argv[0] in ("-h", "--help"):
         print("Usage: agent-team [--tmux]  # choose a coding agent interactively\n"
               "       agent-team recommendations <status|refresh|prepare|sync|schedule>\n"
-              "       agent-team recommendations modeldial [--cli CLI] [--scene SCENE]\n"
+              "       agent-team recommendations modeldial [--cli CLI] [--scene SCENE] [--family FAMILY]\n"
               "       agent-team benchmarks <status|refresh>\n"
               "       agent-team <traex|opencode|claude> [--team-budget] [--tmux] [CLI args]\n"
               "       agent-team start <codex|traex|claude|opencode> [--recommendation ID] [--scene SCENE] [--team] [--tmux] [--speed fast|ultrafast | --fast | --no-fast] [--yolo|--no-yolo] [CLI args]\n"
