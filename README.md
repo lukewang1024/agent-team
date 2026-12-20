@@ -117,26 +117,32 @@ is not enabled by the scene launcher. `--check` validates model and effort
 against `traex debug models` without making an inference request.
 `--adjust quick` explicitly switches Single/the lead to Astra low.
 
-## Codex scenario recommendations
+## Model and reasoning recommendations
 
-Create Agent → Codex and the `agent-team` picker calculate model and thinking
-level recommendations using [ModelDial's Codex-local evaluations](https://modeldial.com/radar),
-[Terminal-Bench 4.1](https://www.tbench.ai/?version=4.1), and the
-[CUA-Speedrun desktop results](https://cuaspeedrun.com/results.html). Each
-scenario uses the relevant source, with exact model/effort matches. These
-benchmarks measure different tasks and are not pooled into an IQ score.
-ModelDial Public Radar data is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/);
-our scenario calculations modify the data and are not endorsed by ModelDial.
-The publication batch and timestamp are included in `recommendations status`.
-The method, assumptions, role-specific coefficients, and limitations are in
-[model-recommendation-methodology.md](docs/model-recommendation-methodology.md).
-The recommendation status includes the full evidence snapshot and scoring
-trace. Missing sources or unsupported model/effort pairs are shown as
-unavailable. Codex defaults remain selectable. The background choice is only
-for bounded work with a checkable result; escalate ambiguous or failed work.
+Run `agent-team recommendations modeldial` to compare the measured models and
+reasoning levels advertised by Codex, Antigravity, Claude Code and TraeX.
+Workbench's Executor defaults shows the same evidence and can fill an exact
+Agent, model and reasoning level into a draft scene setting. Review and save
+the draft to adopt it.
+
+Use `--family deepseek` or `--family gemini` to focus the coverage audit. It
+includes exact and missing levels, external connections, and models advertised
+by OpenCode and Pi. The execution node verifies the chosen launch profile.
+
+All automatic scenes use ModelDial. Daily development, hard engineering and
+bounded background work use the autonomous delivery cases. Desktop automation
+shows insufficient evidence because the publication lacks comparable desktop
+interaction data by model and effort. Explicit profiles remain available.
+The recommendation status includes the source, publication, coverage and
+selection trace. Each comparison is limited to a shared measurement cohort.
+See the formulas, license and limits in the
+[recommendation methodology](docs/model-recommendation-methodology.md).
 
 ```sh
 agent-team recommendations status
+agent-team recommendations modeldial --cli antigravity --scene daily
+agent-team recommendations modeldial --family deepseek --cli traex --scene background
+agent-team recommendations modeldial --scene computer
 agent-team recommendations refresh
 agent-team start codex --recommendation <ID> --team --dry-run
 agent-team start codex --recommendation <ID> --team --tmux
@@ -339,3 +345,41 @@ that directory with the CLI's normal writable-root configuration when needed.
 
 See [the regression report](docs/validation-2026-09-21.md) for the distinction
 between automated checks and live acceptance evidence.
+
+### Workbench Executor defaults
+
+A Workbench Owner can edit Executor defaults from the direction menu or
+through `agent-team direction executor-defaults show`, `set` and `clear`.
+Use `agent-team direction spawn-window Review --scene security-review` to
+request a scene. Omitting the scene uses the direction default. Workbench
+checks permissions, live CLI capabilities and delivery on the execution node.
+
+Agent Team resolves a one-time choice, the direction's matching scene, the
+direction's default, and its global default in that order. Role settings
+specialize the shared settings for `executor` and `subdirection`. Within
+each shared or role scope, optional `tiers` specialize the Luna, Terra and Sol
+profiles. Put a global policy under `workbench_dispatch` in
+`$XDG_CONFIG_HOME/agent-team/config.json`. Unconfigured global tiers keep the
+existing approved Workbench settings.
+
+```json
+{
+  "workbench_dispatch": {
+    "scenes": {
+      "security-review": {
+        "default": { "cli": "codex", "model": "gpt-6.2-sol", "effort": "max", "speed": "standard" }
+      }
+    },
+    "roles": {
+      "subdirection": {
+        "default": { "cli": "traex", "preset": "daily" }
+      }
+    }
+  }
+}
+```
+
+A profile can reference a provider `preset` or a cached Codex
+`recommendation` ID. Agent Team uses the existing scene and recommendation
+settings. The dispatch resolver sends the selected profile and its source to
+Workbench for verification on the target machine.

@@ -1,114 +1,107 @@
-# Scenario and team model recommendations
+# Model and reasoning recommendations
 
-This method chooses an exact model and reasoning effort from published
-measurements. Each scenario has its own benchmark; scores from different
-benchmarks are not equated with each other or treated as universal IQ.
-The coefficients are explicit product preferences, not fitted user behavior.
+Use `agent-team recommendations modeldial` to inspect the current review.
+`--cli` filters to an Agent, `--scene` filters to a task scenario, and
+`--family deepseek` or `--family gemini` filters the family coverage audit.
+Workbench uses the same review in the direction's Executor defaults. Choosing a result
+fills the selected role, scene and tier with the launch IDs advertised by the
+Owner's node. Saving uses the existing settings revision. The execution node
+checks model and effort at launch.
 
-## Sources and coverage
+## Evidence and coverage
 
-- **Daily coding and bounded background work:** [ModelDial Public Radar](https://modeldial.com/radar)
-  publishes a [five-axis snapshot](https://modeldial.com/data/overview.json)
-  with scores and consumption for multiple thinking levels. Only entries whose
-  published connection is `codex-local` and whose exact model/effort appears in
-  the local Codex catalog are eligible. Backend, frontend and knowledge scores
-  have different scopes; the task set is private and small. A published score
-  is not a success probability. Some elapsed-time bases are unspecified; do
-  not interpret these evaluation durations as real-world end-to-end latency.
-- **Hard terminal work:** [Terminal-Bench 4.1](https://www.tbench.ai/?version=4.1)
-  reports Codex results, 95% intervals, cost and average duration. Only exact,
-  complete, same-board model/effort pairs are compared. Its currently sparse
-  lower-effort coverage is not evidence that unmeasured settings are worse.
-- **Desktop automation:** [CUA-Speedrun OSWorld 50](https://cuaspeedrun.com/dataset-osworld-energy50-representative.html)
-  and [OSWorld 2.0 52](https://cuaspeedrun.com/dataset-osworld2-k52.html)
-  report scores, API-equivalent cost and elapsed time. Only exact Codex variants
-  measured on **both** task sets are compared. Currently that common set has
-  one model family, so the status output records the limited coverage. These are
-  selected task subsets, with no published confidence intervals in this feed;
-  scores and elapsed time are not guarantees for the user's desktop.
+The ModelDial overview archives every published configuration alongside its
+source connection, available quality and consumption fields, and eligibility.
+The recommendation uses the public C2 and C3 autonomous delivery score and
+their paired execution time and API reference cost. It requires a matching
+configuration, result ID, scoring policy, and accounting scope. The Coding
+leaderboard's five-axis score measures a broader set of tasks and appears in
+the raw publication. [ModelDial overview](https://modeldial.com/data/overview.json)
+· [Evaluation methodology](https://modeldial.com/en/method)
 
-Source: ModelDial Public Radar, https://modeldial.com/radar, snapshot batch and
-publication time in `agent-team recommendations status`, licensed under
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Changes were made:
-the scenario-specific weights and rankings are ours and are not endorsed by
-ModelDial. See its [data license](https://modeldial.com/data-license).
+Live CLI catalogs verify model identity and exact reasoning levels in the
+review process's credential and environment context. The supported namespace
+aliases cover Gemini, DeepSeek, and Claude. Claude's local aliases require an
+exact provider-resolved model. AGY effort presets require an advertised ID and
+matching effort label. A version suffix, a free variant, and a model name ending
+in `-high` keep their identities. A public `xhigh` display label on a `default`
+execution is shown alongside the recorded `default`. Only the latter can match
+the measurement. The audit shows product-level rows and incomplete observations
+alongside the published inventory. Live model discovery uses read-only commands.
 
-Artificial Analysis's [coding agent comparison](https://artificialanalysis.ai/agents/coding-agents/comparisons/claude-code-vs-codex)
-provides useful independent context, but its coding-agent API requires Pro+
-and its [data terms](https://artificialanalysiscdn.com/legal/ProDataPlatformTerms.pdf)
-restrict redistribution and certain competing model-selection products. It is
-not fetched or embedded in this implementation. A publicly visible benchmark is
-not necessarily open for redistribution.
+A cohort uses the published board, case contract, evaluation profile,
+scoring policy, source connection, and cost coverage. The family audit and
+external family options also group by reference pricing snapshot. Each point
+retains its published evaluation cycle. Results from different release waves
+can share a cohort when the applicable measurement conditions match. The runs
+are unpaired. Observations with the same model and effort remain traceable by
+source. When two usable observations match a local pair, select exact native
+evidence if unique and report a tie in evidence as ambiguous otherwise. A pair
+with multiple eligible launch IDs also requires an explicit choice. Prices with complete coverage are
+reference API costs, while the separately grouped estimated figures may use
+a weaker cost basis. Partial costs and estimated durations are excluded from
+the frontier. Benchmark time describes the reported runs. Subscription usage,
+run variance, and local task quality remain unknown.
+The audit preserves the publication's execution notes, including persistent
+threads, verified baseline replay, and an unfinalized C3 run. These notes
+qualify the observed scores without changing the published values.
+
+Cohorts are evaluated independently. If an Agent only has evidence from a
+different connection, it displays the results for explicit selection. A
+single measured model or combination is labeled. Automatic Codex scene
+selection requires multiple exact choices from a comparable, complete
+`codex-local` cohort. The worker ceiling still applies and can restrict the
+worker to the already measured lead pair. OpenCode and Pi can contribute
+advisory family coverage when their live catalog gives an explicit effort
+mapping. The Executor settings offer drafts only for supported launch profiles.
+DeepSeek Harness and Gemini CLI are labeled when a verifiable prelaunch effort
+catalog is unavailable.
 
 ## Calculation
 
-Profiles live in [scenario-profiles.json](../config/scenario-profiles.json).
-The selected CLI catalog and the model-family/thinking-level policy filter exact
-pairs before ranking. A worker must be at or below the selected lead's combined
-level. If the live catalog is unavailable, results are marked unverified and
-`--check` cannot validate them. A catalog listing does not prove entitlement.
-
-For ModelDial, let `B`, `F` and `K` be its backend, frontend and knowledge
-scores, and let `w` be the selected scenario's axis weights. We calculate
-`Q = Σ wᵢ scoreᵢ`. Each axis's cost and duration are for the **whole published
-axis evaluation**, not an ordinary task. `C` and `T` are the weighted geometric
-means of those axis costs and durations: `C = exp(Σ wᵢ ln Cᵢ)` and likewise for
-`T`. This makes a reproducible relative consumption proxy for the selected
-mix; it does not estimate a subscription bill or a typical task's cost.
-
-For desktop, `Q` is the equally weighted mean of the two task-set scores, while
-`C = sqrt(C₁ C₂)` and `T = sqrt(T₁ T₂)`. The two component measurements and
-run IDs are retained. For both sources, remove strictly dominated candidates
-on `(Q, C, T)` and calculate:
+Filter to the target catalog and quality floor. A point dominates another
+when quality is at least as high, reference cost and time are both no higher,
+and at least one of the three differences is strict. All equal and
+non-dominated points remain in the CLI review. The direction settings show
+each eligible DeepSeek or Gemini frontier point and the first choice for other
+cohorts. Below-floor family measurements remain visible for review.
 
 ```text
 U = Q − a × log₂(C / 1 USD) − b × log₂(T / 10 minutes)
 ```
 
-Choose the lowest-cost candidate within one utility point of the highest
-utility, then break ties by duration, utility, model and effort. One point is an
-explicit stability margin, not a confidence interval or a claim that results
-are statistically equivalent. Rankings use unrounded inputs; displayed utility
-is rounded to three decimals.
+Choose the lowest-cost point within one utility point of the highest
+utility, with ties broken by lower duration, higher utility, model and effort.
+The margin is a policy preference. ModelDial publishes no confidence interval
+for these two cases.
 
-| Scenario | Quality weights B/F/K | Lead a/b | Worker a/b | Source |
-| --- | --- | --- | --- | --- |
-| Daily coding | 0.55/0.35/0.10 | 2/1 | 5/2 | ModelDial |
-| Desktop automation | equal weights on both task sets | 4/2 | 5/2 | CUA-Speedrun |
-| Hard terminal work | Terminal-Bench pass rate | 0.25/0.25 | 5/2 using daily B/F/K | Terminal-Bench lead; ModelDial worker |
-| Verifiable background subtasks | 0.80/0.20/0 | 12/1 | 18/1.5 | ModelDial |
+| Scenario | ModelDial quality floor /100 | Lead a/b | Worker a/b |
+| --- | ---: | --- | --- |
+| Daily development | 75 | 2/1 | 5/2 |
+| Complex problem solving | 85 | 1/1 | 5/2 |
+| Small, verifiable background tasks | 60 | 12/1 | 18/1.5 |
 
-For the hard lead, the existing Terminal-Bench calculation removes only
-confidence-dominated candidates, then applies the same utility form with its
-actual per-trial cost and time. It chooses the lowest-cost candidate whose
-utility interval overlaps that of the highest-utility candidate. These are
-quality-only intervals, not paired tests and not intervals for cost or time.
-The hard worker is selected independently from the ModelDial coding profile;
-if that source is unavailable, a measured Terminal-Bench worker is used and
-identified. Recommendations for other worker subtasks are independently ranked
-within the selected lead's ceiling.
+Desktop automation remains a ModelDial scene with insufficient evidence. Its
+published autonomous cases cover container engineering, its coding frontend
+score covers frontend implementation, and its Harness Rankings vary tools
+around one reference model. A desktop recommendation needs comparable GUI
+task results by model and reasoning effort, including quality, elapsed time,
+and cost. This scene offers manual profiles while that evidence is unavailable.
+Historical recommendation IDs remain resolvable from recent saved generations.
+[ModelDial methodology](https://modeldial.com/en/method)
+· [Harness Rankings](https://modeldial.com/en/leaderboard/harness)
 
-The high background cost coefficients intentionally describe **small, bounded
-work whose result can be checked**. They do not establish that a low-scoring
-model succeeds at unmeasured tasks. Its status records low confidence; the
-worker choice is a trial, not a demonstrated success rate for simple tasks.
-Verify the output and escalate ambiguous or failed work. The benchmarks do not measure multi-agent coordination, duplicate
-exploration, retries, review, or subscription quota usage, and do not establish
-that parallelism is beneficial.
+## Refresh and attribution
 
-## Reproducibility and updates
+The optional user timer checks every five minutes and refreshes ModelDial
+after 24 hours, with a five-minute retry after failure. Refresh records
+publication hashes, retains the latest 12 ModelDial raw snapshots under
+`$XDG_STATE_HOME/agent-team/modeldial`, and publishes advisory coverage.
+Source or catalog failure is visible in the review. Existing direction
+settings and active sessions keep their saved configuration.
 
-`agent-team recommendations status` includes the source snapshots, per-source
-fetch/error state, model catalog and level policy, complete profile weights,
-selected candidates, component data and scoring trace. The individual source
-results, their dataset versions and ModelDial's publication identity are kept
-separate. An unavailable source does not get a fabricated substitute. Exact
-menu snapshots and recent generations preserve an existing selection across a
-refresh; an unknown explicit ID fails instead of silently changing settings.
-
-The optional timer checks every five minutes. Each source is refreshed
-independently after 24 hours, with a five-minute retry after failure; a failure
-retains that source's last successful snapshot. Publication time does not mean
-all individual runs are new. Results use normal service tiers, and API-equivalent
-cost is not Pro subscription usage. Calibrate recommendations on representative
-local tasks, including verification, failed attempts and elapsed time.
+The source is ModelDial Public Radar. The review records batch and publication
+time. Derived comparisons and scores used for routing have been modified,
+and ModelDial has not endorsed them. [ModelDial Radar](https://modeldial.com/radar)
+· [Data license](https://modeldial.com/data-license)
+· [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)

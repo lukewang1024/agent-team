@@ -35,7 +35,7 @@ def systemd_quote(value, command=False):
 
 def scheduler_files(entrypoint, python, env):
     service, timer, env_file = paths(env)
-    variables = {key: env[key] for key in ("PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "CODEX_HOME")
+    variables = {key: env[key] for key in ("PATH", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "CODEX_HOME")
                  if env.get(key)}
     for key in PROXY_KEYS:
         value = env.get(key) or env.get(key.lower())

@@ -194,20 +194,21 @@ class TerminalBenchmarkTests(unittest.TestCase):
 
     def test_menu_snapshot_survives_a_later_prepare_and_missing_id_fails_closed(self):
         old = bench.parse_leaderboard(document(dataset()))
-        newer = bench.parse_leaderboard(document([row("gpt-6.2-sol", "high", 61, 2, 1, 10),
-                                                   row("gpt-6.2-astra", "max", 64, 2, 3, 15)]))
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}), \
-                patch.object(TEAM, "cached_codex_model_catalog", return_value={}), \
-                patch.object(bench, "read_cache", side_effect=[{"benchmark": old}, {"benchmark": newer}]):
-            first = TEAM.prepare_recommendations(fetch_if_missing=False)
+                patch.object(TEAM, "source_evidence", return_value=({}, {})):
+            first = TEAM.calculate_recommendations(old, {}, 1234)
             item = first["recommendations"]["items"][0]
+            cache_path = TEAM.recommendation_cache_path()
+            cache_path.parent.mkdir()
+            TEAM.write(cache_path, first)
             second = TEAM.prepare_recommendations(fetch_if_missing=False)
             self.assertNotEqual(first["snapshot_id"], second["snapshot_id"])
+            self.assertFalse(second["recommendations"]["items"])
             self.assertEqual(second["history"][0]["model_policy"], first["model_policy"])
             saved = TEAM.recommendation_settings(item["id"], team=True, cache=second)
             self.assertEqual(saved["model"], item["model"])
-            self.assertEqual(second["history"][0]["sources"]["terminal_bench"], old)
-            self.assertEqual(saved["recommendation_method"], TEAM.RECOMMENDATION_METHOD)
+            self.assertEqual(second["history"][0]["benchmark"], old)
+            self.assertEqual(saved["recommendation_method"], TEAM.LEGACY_RECOMMENDATION_METHOD)
             with self.assertRaisesRegex(RuntimeError, "expired or unavailable"):
                 TEAM.recommendation_settings("missing", team=True, cache=second)
 

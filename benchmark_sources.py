@@ -1,6 +1,7 @@
 """Fetch independently published model/effort measurements without model calls."""
 
 import fcntl
+import gzip
 from html.parser import HTMLParser
 import http.client
 import json
@@ -14,7 +15,9 @@ import urllib.parse
 import urllib.request
 import uuid
 
-MODELDIAL = "https://modeldial.com/data/overview.json"
+import modeldial
+
+MODELDIAL = modeldial.SOURCE
 CUA_OSWORLD = "https://cuaspeedrun.com/dataset-osworld-energy50-representative.html"
 CUA_OSWORLD2 = "https://cuaspeedrun.com/dataset-osworld2-k52.html"
 LIMIT = 8 * 1024 * 1024
@@ -35,54 +38,7 @@ def valid_pair(model, effort):
             and isinstance(effort, str) and re.fullmatch(r"[a-z][a-z0-9_-]{0,23}", effort))
 
 
-def parse_modeldial(raw):
-    data = json.loads(raw)
-    snap = data.get("snapshot") if isinstance(data, dict) else None
-    metrics = data.get("metrics") if isinstance(data, dict) else None
-    if (not isinstance(snap, dict) or not isinstance(snap.get("batch_id"), str)
-            or not isinstance(snap.get("published_at"), str) or not isinstance(snap.get("entries"), list)
-            or not isinstance(metrics, dict)):
-        raise ValueError("ModelDial overview format changed")
-    rows, seen = [], set()
-    for item in snap["entries"]:
-        if not isinstance(item, dict) or item.get("connection_id") != "codex-local":
-            continue
-        model, effort = item.get("model_id"), item.get("reasoning_effort")
-        if not valid_pair(model, effort) or item.get("candidate_id") != "codex-local:" + model + ":" + effort:
-            continue
-        if item.get("score_policy") != "five-axis":
-            continue
-        values = metrics.get(item["candidate_id"])
-        if not isinstance(values, dict):
-            continue
-        axes = {}
-        for axis in ("backend", "frontend", "knowledge"):
-            measure = values.get(axis)
-            quality = item.get(axis + "_score")
-            if not isinstance(measure, dict):
-                continue
-            cost, elapsed = measure.get("estimated_api_cost_usd"), measure.get("elapsed_ms")
-            if (not score(quality) or not positive(cost) or not positive(elapsed)
-                    or measure.get("cost_coverage") != "complete"):
-                continue
-            axes[axis] = {"quality": quality, "cost_usd": cost, "minutes": elapsed / 60000,
-                          "elapsed_basis": measure.get("elapsed_basis"),
-                          "result_id": measure.get("result_id"),
-                          "run_manifest_sha256": measure.get("run_manifest_sha256")}
-        if not axes:
-            continue
-        pair = (model, effort)
-        if pair in seen:
-            raise ValueError("ModelDial has duplicate Codex model/effort pairs")
-        seen.add(pair)
-        rows.append({"model": model, "effort": effort, "axes": axes,
-                     "candidate_id": item["candidate_id"]})
-    if len(rows) < 2:
-        raise ValueError("ModelDial has fewer than two comparable Codex configurations")
-    return {"source": MODELDIAL, "board": snap["batch_id"], "published_at": snap["published_at"],
-            "publication_key": data.get("publicationKey"), "harness": "codex-local",
-            "license": "CC BY 4.0", "license_url": "https://creativecommons.org/licenses/by/4.0/",
-            "rows": rows}
+parse_modeldial = modeldial.parse
 
 
 class ResultsScript(HTMLParser):
@@ -159,7 +115,8 @@ SOURCES = {
 def cache_path(name):
     if name not in SOURCES:
         raise ValueError("Unknown benchmark source")
-    return Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "agent-team" / (name + ".json")
+    filename = "modeldial-overview-v2.json" if name == "modeldial" else name + ".json"
+    return Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache"))) / "agent-team" / filename
 
 
 def read_cache(name):
@@ -180,6 +137,26 @@ def write_cache(name, data):
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def archive_modeldial(body, benchmark):
+    state_root = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+    directory = state_root / "agent-team/modeldial"
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    destination = directory / (benchmark["sha256"] + ".json.gz")
+    if destination.exists():
+        return
+    temporary = destination.with_name(destination.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        temporary.write_bytes(gzip.compress(body, mtime=0))
+        temporary.chmod(0o600)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+    archived = sorted(directory.glob("*.json.gz"), key=lambda file: file.stat().st_mtime, reverse=True)
+    for expired in archived[12:]:
+        if re.fullmatch(r"[0-9a-f]{64}\.json\.gz", expired.name):
+            expired.unlink(missing_ok=True)
 
 
 def sync(name, force=False, opener=None, now=None):
@@ -206,6 +183,8 @@ def sync(name, force=False, opener=None, now=None):
             if len(body) > LIMIT:
                 raise ValueError("Benchmark response exceeds 8 MiB")
             benchmark = parser(body.decode("utf-8"))
+            if name == "modeldial":
+                archive_modeldial(body, benchmark)
         except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError,
                 UnicodeError, ValueError, TypeError, KeyError) as exc:
             error = type(exc).__name__
