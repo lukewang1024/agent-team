@@ -96,6 +96,7 @@ class AdapterTests(unittest.TestCase):
                 self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', args)
                 self.assertEqual(args[-2:], (['resume', 'saved-session'] if tool == 'codex' else
                                               ['-s', 'saved-session'] if tool == 'opencode' else
+                                              ['--session', 'saved-session'] if tool == 'pi' else
                                               ['--resume', 'saved-session']))
 
     def test_restored_lead_preserves_explicit_permission_options(self):
@@ -812,12 +813,17 @@ class AdapterTests(unittest.TestCase):
                     elif tool == 'claude':
                         self.assertEqual('--disallowedTools' in args, mode == 'tmux')
                         self.assertEqual(env['CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS'], '0')
+                    elif tool == 'agy':
+                        self.assertIn('--prompt-interactive', args)
+                        self.assertIn('--dangerously-skip-permissions', args)
+                    elif tool == 'pi':
+                        self.assertIn('--append-system-prompt', args)
                     else:
                         lead = json.loads(env['OPENCODE_CONFIG_CONTENT'])['agent']['team-lead']
                         self.assertEqual(lead.get('permission', {}).get('task'), 'deny' if mode == 'tmux' else None)
                     if tool in ('codex', 'traex'):
                         self.assertIn('--dangerously-bypass-approvals-and-sandbox', args)
-                    elif tool == 'claude':
+                    elif tool in ('claude', 'agy'):
                         self.assertIn('--dangerously-skip-permissions', args)
 
     def test_team_prompt_keeps_primary_waiting_for_required_agents(self):
@@ -867,8 +873,10 @@ class AdapterTests(unittest.TestCase):
                                     self.assertEqual(lead['permission']['task'], 'deny')
                                 elif yolo:
                                     self.assertEqual(cfg['agent']['team-worker']['permission'], {'*': 'allow', 'task': 'deny'})
+                            elif tool == 'pi':
+                                self.assertEqual(args[0], 'pi')
                             else:
-                                flag = '--dangerously-skip-permissions' if tool == 'claude' else '--dangerously-bypass-approvals-and-sandbox'
+                                flag = '--dangerously-skip-permissions' if tool in ('claude', 'agy') else '--dangerously-bypass-approvals-and-sandbox'
                                 self.assertEqual(flag in args, yolo)
 
     def test_no_yolo_wrapper_flag_and_literal_prompt(self):
@@ -877,6 +885,43 @@ class AdapterTests(unittest.TestCase):
         args = execute.call_args.args[1]
         self.assertNotIn('--dangerously-bypass-approvals-and-sandbox', args)
         self.assertEqual(args[-2:], ['--', '--no-yolo'])
+
+    def test_agy_opencode_and_pi_align_with_codex_start_and_yolo(self):
+        # agy defaults to --dangerously-skip-permissions unless --no-yolo or explicit --mode
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            TEAM.start_simple(['--dry-run'], 'agy')
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan['tool'], 'agy')
+        self.assertTrue(plan['config']['yolo'])
+        self.assertIn('--dangerously-skip-permissions', plan['argv'])
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            TEAM.start_simple(['--no-yolo', '--dry-run'], 'antigravity')
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan['tool'], 'agy')
+        self.assertFalse(plan['config']['yolo'])
+        self.assertNotIn('--dangerously-skip-permissions', plan['argv'])
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            TEAM.start_simple(['--dry-run', '--mode', 'plan'], 'agy')
+        plan = json.loads(out.getvalue())
+        self.assertFalse(plan['config']['yolo'])
+        self.assertNotIn('--dangerously-skip-permissions', plan['argv'])
+
+        # opencode supports --yolo in start_simple
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            TEAM.start_simple(['--yolo', '--dry-run'], 'opencode')
+        plan = json.loads(out.getvalue())
+        self.assertTrue(plan['config']['yolo'])
+        self.assertIn('--auto', plan['argv'])
+
+        # pi supports single, --yolo, --team, and --tmux dry-run
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            TEAM.start_simple(['--team', '--tmux', '--dry-run'], 'pi')
+        plan = json.loads(out.getvalue())
+        self.assertEqual(plan['tool'], 'pi')
+        self.assertEqual(plan['mode'], 'tmux')
+        self.assertIn('--append-system-prompt', plan['argv'])
 
     def test_worker_uses_own_model_and_cannot_delegate(self):
         for tool in TEAM.TOOLS:

@@ -16,9 +16,11 @@ SPEC.loader.exec_module(INSTALLER)
 class InstallTests(unittest.TestCase):
     def test_yolo_shortcuts_only_add_permission_flags(self):
         flags = {
-                        'traex': '--yolo',
-            'claude': '--dangerously-skip-permissions',
-            'opencode': '--auto',
+            'traex': ['--yolo'],
+            'claude': ['--dangerously-skip-permissions'],
+            'opencode': ['--auto'],
+            'agy': ['--dangerously-skip-permissions'],
+            'pi': [],
         }
         with tempfile.TemporaryDirectory() as directory:
             fake_bin = Path(directory)
@@ -33,7 +35,7 @@ class InstallTests(unittest.TestCase):
                         [str(ROOT / 'bin' / f'{tool}-yolo'), '--model', 'chosen-model'],
                         check=True, capture_output=True, text=True, env=env,
                     )
-                    self.assertEqual(result.stdout.splitlines(), [flag, '--model', 'chosen-model'])
+                    self.assertEqual(result.stdout.splitlines(), [*flag, '--model', 'chosen-model'])
 
     def test_install_is_idempotent(self):
         with tempfile.TemporaryDirectory() as directory:

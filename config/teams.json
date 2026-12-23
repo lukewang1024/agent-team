@@ -49,6 +49,14 @@
     "team": {},
     "budget": {}
   },
+  "agy": {
+    "team": {},
+    "budget": {}
+  },
+  "pi": {
+    "team": {},
+    "budget": {}
+  },
   "claude": {
     "env": {
       "CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR": "1"
